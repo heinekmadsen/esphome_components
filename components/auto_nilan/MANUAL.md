@@ -119,7 +119,18 @@ api:
     - service: nilan_reset_alarm
       then:
         - lambda: 'id(nilan).reset_alarm();'
+
+    - service: nilan_request_topology
+      then:
+        - lambda: 'id(nilan).request_topology();'
 ```
+
+The Home Assistant integration calls `nilan_request_topology` after connecting.
+A large topology is sent as spaced `{"part":...,"parts":...,"data":"..."}`
+states; the integration joins them automatically. This avoids exceeding the
+ESPHome API TCP backlog on controllers with large point lists. The firmware
+republishes after an API client connects; `nilan_request_topology` also forces
+an immediate republish.
 
 ### Writing a point
 

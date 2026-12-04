@@ -146,6 +146,11 @@ The three text sensors are the interface used by the integration:
 Keep the text sensors in the YAML. The integration needs at least `topology`
 and `values`; `status` is used for diagnostics.
 
+A large topology is sent as spaced 2 KB `{"part":0,"parts":N,"data":"..."}`
+states so it fits the ESPHome API send backlog. The integration joins them
+again. The firmware republishes the topology when an API client connects, and
+`nilan_request_topology` lets a client request it explicitly.
+
 ## Troubleshooting
 
 | Problem | Try |

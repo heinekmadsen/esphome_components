@@ -48,6 +48,17 @@ void modbus_compute_timing(uint32_t baud, ModbusTiming &out) {
   out.rx_gap_us = std::max<uint32_t>(frame_us * 200, 120000);
 }
 
+// A missing controller can make a whole commissioning attempt wait for several
+// seconds. Yield regularly so the ESP task watchdog and the rest of ESPHome
+// keep running while the Modbus timeout elapses.
+static void maybe_yield(uint32_t &last_yield_ms) {
+  const uint32_t now = millis();
+  if ((uint32_t) (now - last_yield_ms) >= 10) {
+    delay(0);
+    last_yield_ms = now;
+  }
+}
+
 static void log_frame_bytes(const char *what, uint8_t function_code, uint16_t reg, const std::vector<uint8_t> &frame,
                             size_t total_len) {
   std::string hex;
@@ -68,6 +79,7 @@ static bool receive_frame(uart::UARTDevice &uart, uint8_t address, uint8_t funct
                           std::vector<uint8_t> &frame) {
   const uint32_t deadline = millis() + timing.rx_timeout_ms;
   uint32_t last_byte_us = micros();
+  uint32_t last_yield_ms = millis();
   bool seen_any = false;
 
   frame.clear();
@@ -124,6 +136,7 @@ static bool receive_frame(uart::UARTDevice &uart, uint8_t address, uint8_t funct
     }
     if (!read_something)
       delayMicroseconds(50);
+    maybe_yield(last_yield_ms);
   }
   log_frame_bytes("RX timeout", function_code, reg, frame, total_len);
   stats.timeouts++;
@@ -136,6 +149,7 @@ static bool receive_frame(uart::UARTDevice &uart, uint8_t address, uint8_t funct
 static void wait_for_bus_idle(uart::UARTDevice &uart, uint32_t idle_us) {
   const uint32_t start = micros();
   uint32_t last_activity = start;
+  uint32_t last_yield_ms = millis();
   for (;;) {
     bool read_something = false;
     while (uart.available()) {
@@ -150,6 +164,7 @@ static void wait_for_bus_idle(uart::UARTDevice &uart, uint32_t idle_us) {
     if ((uint32_t) (now - start) > 50000)
       return;
     delayMicroseconds(50);
+    maybe_yield(last_yield_ms);
   }
 }
 

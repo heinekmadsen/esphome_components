@@ -18,6 +18,7 @@ namespace auto_nilan {
 class AutoNilan : public PollingComponent, public uart::UARTDevice {
  public:
   void setup() override;
+  void loop() override;
   void update() override;
   void dump_config() override;
   float get_setup_priority() const override { return setup_priority::DATA; }
@@ -33,6 +34,8 @@ class AutoNilan : public PollingComponent, public uart::UARTDevice {
 
   // Re-runs controller detection and capability probing.
   void commission();
+  // Re-publishes the topology, splitting it when it is too large for one API state.
+  void request_topology();
   // Writes a single point by catalog key. Returns false and fills *error on failure.
   bool write_point(const std::string &key, float value, std::string *error);
   // Presses a command point (button kind) using its maximum value.
@@ -73,6 +76,7 @@ class AutoNilan : public PollingComponent, public uart::UARTDevice {
                               uint16_t caps, std::string &out);
   void build_values_(std::string &out);
   void build_status_(std::string &out);
+  void publish_topology_chunk_();
   void set_error_(const std::string &error);
 
   uint8_t address_{30};
@@ -95,6 +99,14 @@ class AutoNilan : public PollingComponent, public uart::UARTDevice {
   uint32_t poll_count_{0};
   bool online_{false};
   bool topology_dirty_{true};
+  bool topology_publish_active_{false};
+  bool api_client_seen_{false};
+  bool api_client_requested_{false};
+  uint32_t api_client_seen_ms_{0};
+  size_t topology_publish_part_{0};
+  size_t topology_publish_parts_{0};
+  size_t topology_publish_offset_{0};
+  uint32_t topology_publish_next_ms_{0};
   std::string last_error_;
 
   std::string topology_json_;

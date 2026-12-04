@@ -5,8 +5,13 @@
 #include <cstdio>
 #include <cstring>
 
+#include "esphome/core/defines.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
+
+#ifdef USE_API
+#include "esphome/components/api/api_server.h"
+#endif
 
 namespace esphome {
 namespace auto_nilan {
@@ -14,6 +19,15 @@ namespace auto_nilan {
 static const char *const TAG = "auto_nilan";
 
 static const char *const UNIT_TEMP = "\xC2\xB0" "C";
+
+// ESPHome's API TCP backlog is small (roughly 16 KB with the default queue),
+// and the initial entity sync can already have data queued when the topology
+// state is published. Keep each topology chunk small enough to fit.
+static constexpr size_t TEXT_STATE_CHUNK_SIZE = 2048;
+// One chunk per loop pass is not enough: ESPHome deduplicates multiple updates
+// of the same entity inside one API batch. Space chunks beyond the default
+// 100 ms batch delay so each one is sent as its own state update.
+static constexpr uint32_t TEXT_STATE_CHUNK_INTERVAL_MS = 300;
 
 static void json_escape(std::string &out, const char *text) {
   if (text == nullptr)
@@ -436,6 +450,71 @@ void AutoNilan::commission() {
   this->publish_payloads_();
 }
 
+void AutoNilan::request_topology() {
+  if (!this->commissioned_)
+    return;
+  if (this->topology_json_.empty())
+    this->build_topology_(this->points_, this->profile_, this->model_, this->caps_, this->topology_json_);
+  if (this->topology_sensor_ == nullptr || this->topology_json_.empty())
+    return;
+
+  if (this->topology_json_.size() <= TEXT_STATE_CHUNK_SIZE) {
+    this->topology_publish_active_ = false;
+    this->topology_sensor_->publish_state(this->topology_json_);
+    return;
+  }
+
+  size_t parts = 0;
+  for (size_t offset = 0; offset < this->topology_json_.size(); parts++) {
+    size_t end = std::min(offset + TEXT_STATE_CHUNK_SIZE, this->topology_json_.size());
+    while (end < this->topology_json_.size() &&
+           ((uint8_t) this->topology_json_[end] & 0xC0) == 0x80)
+      end--;
+    offset = end;
+  }
+  this->topology_publish_parts_ = parts;
+  ESP_LOGD(TAG, "Publishing %u-byte topology in %u chunks", (unsigned) this->topology_json_.size(),
+           (unsigned) this->topology_publish_parts_);
+  this->topology_publish_part_ = 0;
+  this->topology_publish_offset_ = 0;
+  this->topology_publish_active_ = true;
+  this->topology_publish_next_ms_ = millis();
+}
+
+void AutoNilan::loop() {
+  PollingComponent::loop();
+
+#ifdef USE_API
+  bool has_api_client = false;
+  if (api::global_api_server != nullptr) {
+    auto clients = api::global_api_server->active_clients();
+    has_api_client = clients.begin() != clients.end();
+  }
+  if (!has_api_client) {
+    this->api_client_seen_ = false;
+    this->api_client_requested_ = false;
+  } else {
+    if (!this->api_client_seen_) {
+      this->api_client_seen_ = true;
+      this->api_client_requested_ = false;
+      this->api_client_seen_ms_ = millis();
+    }
+    // Let the client finish subscribing to states before publishing chunks.
+    if (!this->api_client_requested_ &&
+        (uint32_t) (millis() - this->api_client_seen_ms_) >= 1000) {
+      this->api_client_requested_ = true;
+      this->request_topology();
+    }
+  }
+#endif
+
+  if (!this->topology_publish_active_)
+    return;
+  if ((int32_t) (millis() - this->topology_publish_next_ms_) < 0)
+    return;
+  this->publish_topology_chunk_();
+}
+
 void AutoNilan::update() {
   const uint32_t start = millis();
   if (!this->commissioned_) {
@@ -458,13 +537,54 @@ void AutoNilan::update() {
   this->publish_payloads_();
 }
 
+void AutoNilan::publish_topology_chunk_() {
+  if (!this->topology_publish_active_ || this->topology_sensor_ == nullptr ||
+      this->topology_publish_part_ >= this->topology_publish_parts_) {
+    this->topology_publish_active_ = false;
+    return;
+  }
+
+  const size_t part = this->topology_publish_part_;
+  const size_t start = this->topology_publish_offset_;
+  size_t end = std::min(start + TEXT_STATE_CHUNK_SIZE, this->topology_json_.size());
+  // Do not split a UTF-8 sequence (the topology contains degree signs).
+  while (end < this->topology_json_.size() &&
+         ((uint8_t) this->topology_json_[end] & 0xC0) == 0x80)
+    end--;
+  const size_t len = end - start;
+  std::string chunk(this->topology_json_.data() + start, len);
+
+  std::string state;
+  state.reserve(len + 64);
+  state += "{\"part\":";
+  state += std::to_string(part);
+  state += ",\"parts\":";
+  state += std::to_string(this->topology_publish_parts_);
+  state += ",\"data\":\"";
+  json_escape(state, chunk.c_str());
+  state += "\"}";
+  this->topology_sensor_->publish_state(state);
+
+  this->topology_publish_offset_ = end;
+  this->topology_publish_part_++;
+  if (this->topology_publish_part_ >= this->topology_publish_parts_) {
+    this->topology_publish_active_ = false;
+  } else {
+    uint32_t interval = TEXT_STATE_CHUNK_INTERVAL_MS;
+#ifdef USE_API
+    if (api::global_api_server != nullptr)
+      interval = std::max<uint32_t>(interval, (uint32_t) api::global_api_server->get_batch_delay() + 100);
+#endif
+    this->topology_publish_next_ms_ = millis() + interval;
+  }
+}
+
 void AutoNilan::publish_payloads_() {
   this->build_values_(this->values_json_);
   this->build_status_(this->status_json_);
   if (this->topology_dirty_ && this->commissioned_) {
     this->build_topology_(this->points_, this->profile_, this->model_, this->caps_, this->topology_json_);
-    if (this->topology_sensor_ != nullptr && !this->topology_json_.empty())
-      this->topology_sensor_->publish_state(this->topology_json_);
+    this->request_topology();
     this->topology_dirty_ = false;
   }
   if (this->values_sensor_ != nullptr)
