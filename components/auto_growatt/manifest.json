@@ -1,0 +1,7 @@
+{
+  "name": "auto_growatt",
+  "version": "0.1.0-beta.1",
+  "description": "Self-contained Modbus master for Growatt RS485 inverters with automatic profile detection.",
+  "author": "nic6911",
+  "license": "MIT"
+}
