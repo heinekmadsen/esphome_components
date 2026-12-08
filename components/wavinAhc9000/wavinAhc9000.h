@@ -15,7 +15,8 @@ class WavinAhc9000 : public PollingComponent, public modbus::ModbusClientDevice 
     void loop() override;
 
     // Modbus client-device hooks (ESPHome 2026.7.x API).
-    void on_modbus_data(const std::vector<uint8_t> &data) override;
+    void on_custom_response(std::span<const uint8_t> request_pdu, std::span<const uint8_t> response_pdu,
+                            modbus::ResponseStatus status) override;
     bool on_modbus_no_response() override;
     void on_modbus_not_sent() override { this->waiting_ = false; }
 
