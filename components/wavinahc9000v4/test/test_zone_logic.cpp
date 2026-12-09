@@ -119,12 +119,70 @@ static void test_should_write_setpoint() {
   std::printf("    (1 h of 10 s polling produced %d setpoint writes)\n", writes);
 }
 
+static void test_plausible_setpoint() {
+  std::printf("plausible_setpoint\n");
+  CHECK(plausible_setpoint(19.0f), "normal setpoint");
+  CHECK(plausible_setpoint(5.0f) && plausible_setpoint(35.0f), "configurable bounds are plausible");
+  CHECK(!plausible_setpoint(1638.4f), "configuration word 0x4000 read as a setpoint");
+  CHECK(!plausible_setpoint(819.2f), "0x2000 read as a setpoint");
+  CHECK(!plausible_setpoint(0.0f), "zero register");
+  CHECK(!plausible_setpoint(NAN), "NaN");
+}
+
+static void test_rebuild_target() {
+  std::printf("rebuild_target\n");
+  CHECK(rebuild_target(19.0f, 21.0f, 5.0f, 35.0f, 21.0f) == 19.0f, "controller setpoint wins");
+  CHECK(rebuild_target(NAN, 20.5f, 5.0f, 35.0f, 21.0f) == 20.5f, "previous target while the channel is unread");
+  CHECK(rebuild_target(1638.4f, 20.5f, 5.0f, 35.0f, 21.0f) == 20.5f, "garbage controller value ignored");
+  CHECK(rebuild_target(NAN, 1638.4f, 5.0f, 35.0f, 21.0f) == 21.0f, "fallback when nothing is usable");
+}
+
+static void test_layout_matches() {
+  std::printf("layout_matches\n");
+  uint16_t cur[16] = {0x0001, 0x0002, 0x000C};
+  uint16_t same[16] = {0x0001, 0x0002, 0x000C};
+  uint16_t lost[16] = {0x0001, 0x0000, 0x000C};
+  CHECK(layout_matches(cur, same, 16), "identical layout");
+  CHECK(!layout_matches(cur, lost, 16), "a channel dropped out");
+}
+
+static void test_layout_change_gate() {
+  std::printf("LayoutChangeGate\n");
+  {
+    LayoutChangeGate g;
+    CHECK(g.check(false, false, 1) == LayoutChangeGate::APPLY, "first layout applies at once");
+    CHECK(g.check(true, true, 1) == LayoutChangeGate::UNCHANGED, "steady state");
+  }
+  {
+    // The bathroom case: one scan misreads a primary element, the next is fine.
+    LayoutChangeGate g;
+    CHECK(g.check(false, true, 7) == LayoutChangeGate::WAIT_FOR_CONFIRMATION, "glitch is held back");
+    CHECK(g.check(true, true, 1) == LayoutChangeGate::DISCARDED, "next good scan discards it");
+    CHECK(!g.pending, "nothing left pending");
+  }
+  {
+    LayoutChangeGate g;
+    CHECK(g.check(false, true, 9) == LayoutChangeGate::WAIT_FOR_CONFIRMATION, "real change, first sighting");
+    CHECK(g.check(false, true, 9) == LayoutChangeGate::APPLY, "real change confirmed");
+  }
+  {
+    LayoutChangeGate g;
+    CHECK(g.check(false, true, 7) == LayoutChangeGate::WAIT_FOR_CONFIRMATION, "glitch A");
+    CHECK(g.check(false, true, 8) == LayoutChangeGate::WAIT_FOR_CONFIRMATION, "different glitch B restarts");
+    CHECK(g.check(false, true, 8) == LayoutChangeGate::APPLY, "B confirmed");
+  }
+}
+
 int main() {
   std::printf("=== Wavin zone logic tests ===\n");
   test_parse_channel_csv();
   test_mask_to_csv();
   test_offset_setpoint();
   test_should_write_setpoint();
+  test_plausible_setpoint();
+  test_rebuild_target();
+  test_layout_matches();
+  test_layout_change_gate();
 
   std::printf("==============================\n");
   if (g_failures == 0) {
