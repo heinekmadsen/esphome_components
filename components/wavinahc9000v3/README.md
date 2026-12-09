@@ -36,6 +36,37 @@ Avoid the ESP32 strapping pins (GPIO0, 2, 4, 5, 12, 15); GPIO18/19/21/22/23/25/2
 Using the uStepper RS485 expansion? Add `module: ustepper` for longer bus guard
 times, otherwise acknowledgements can arrive truncated.
 
+### ESP8266
+
+The component also builds and runs on an ESP8266 (tested on `esp01_1m`, about
+410 KB of flash with rooms, child locks and the YAML dump button enabled).
+
+```yaml
+esp8266:
+  board: esp01_1m
+  restore_from_flash: true   # keeps room targets over a power cut, see below
+
+logger:
+  baud_rate: 0               # the RS-485 adapter needs the hardware UART
+
+uart:
+  id: uart_wavin
+  rx_pin: RX                 # GPIO3
+  tx_pin: TX                 # GPIO1
+  baud_rate: 38400
+```
+
+- The ESP8266 has one UART with a receive pin, so logging over serial has to be
+  off (`baud_rate: 0`) and you read logs over the API or OTA instead.
+- Rooms that follow an external `sensor:` keep their target and on/off state in
+  ESPHome preferences. On the ESP8266 those live in RTC memory by default, which
+  survives a reboot or OTA but **not** a power cut. Set `restore_from_flash: true`
+  to survive that too. Only the channels, target and on/off are stored there
+  (21 words); names always come from the YAML.
+- The preference area is small and shared with other components. If it runs out
+  the component logs `Could not save zone config` once and carries on, but the
+  targets are lost on reboot.
+
 ---
 
 ## 2. Minimal configuration
