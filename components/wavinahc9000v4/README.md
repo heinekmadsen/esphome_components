@@ -30,6 +30,36 @@ For the ESP32 Modbus Module hardware, use the configuration in
 
 For another board, change the UART pins in the YAML.
 
+### ESP8266 (optional)
+
+The firmware also builds and runs on an ESP8266 (checked with `esp01_1m`, about
+420 KB of flash). Start from `example_auto.yaml` and change:
+
+```yaml
+esp8266:
+  board: esp01_1m
+  restore_from_flash: true   # required, see below
+
+logger:
+  baud_rate: 0               # the RS-485 adapter needs the hardware UART
+
+uart:
+  rx_pin: RX                 # GPIO3
+  tx_pin: TX                 # GPIO1
+  baud_rate: 38400
+```
+
+- The ESP8266 has one UART with a receive pin, so logging over serial has to be
+  off; read logs over the API or OTA instead.
+- **Set `restore_from_flash: true`.** Automatic zones read their saved targets
+  back at start-up and write them to the controller again. Without a saved
+  value every zone falls back to 21 C, so a power cut (RTC memory is lost) would
+  reset every setpoint on the AHC. Only the channels, target and on/off state
+  are stored (21 words); zone names are rebuilt from the channels.
+- The preference area is small and shared with other components. If it runs
+  out the firmware logs `Could not save zone config` once, and targets are lost
+  on reboot.
+
 ### 2. Flash the firmware
 
 1. Open ESPHome.
