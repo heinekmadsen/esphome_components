@@ -4,7 +4,6 @@
 #include <vector>
 #include <cmath>
 #include <algorithm>
-#include <sstream>
 
 namespace esphome {
 namespace wavinahc9000v4 {
@@ -968,13 +967,13 @@ void WavinAHC9000::generate_yaml_suggestion() {
   }
 
   // Build YAML sections; determine grouped channels first so we can comment out their single climates
-  std::ostringstream climate_ss;
+  StrBuf climate_ss;
   climate_ss << "climate:\n";
   std::set<uint8_t> grouped_channels;
 
   // Group climates: for any primary element shared by >1 channel, propose a members-based climate.
   // Name strategy: "Zone G <first>-<last>" or if exactly 2 channels "Zone G <a>&<b>".
-  std::ostringstream group_ss;
+  StrBuf group_ss;
   bool have_group_section = false;
   for (const auto &kv : primary_groups) {
     const auto &chs = kv.second;
@@ -1059,9 +1058,9 @@ void WavinAHC9000::generate_yaml_suggestion() {
       // Logged suggestion only; no additional bookkeeping required.
     }
   }  // end for(active) comfort climates loop
-  climate_ss << std::endl;
+  climate_ss << "\n";
 
-  std::ostringstream sensor_ss;
+  StrBuf sensor_ss;
   sensor_ss << "sensor:\n";
   bool have_sensor_entries = false;
   if (!active.empty()) {
@@ -1087,9 +1086,9 @@ void WavinAHC9000::generate_yaml_suggestion() {
       sensor_ss << "    type: temperature\n";
     }
   }
-  sensor_ss << std::endl;
+  sensor_ss << "\n";
 
-  std::ostringstream switch_ss;
+  StrBuf switch_ss;
   switch_ss << "switch:\n";
   bool have_switch_entries = false;
   if (!active.empty()) {
@@ -1104,7 +1103,7 @@ void WavinAHC9000::generate_yaml_suggestion() {
       switch_ss << "    channel: " << (int) ch << "\n";
     }
   }
-  switch_ss << std::endl;
+  switch_ss << "\n";
 
   std::vector<std::string> sections;
   sections.push_back(climate_ss.str());
@@ -1115,11 +1114,13 @@ void WavinAHC9000::generate_yaml_suggestion() {
   ESP_LOGI(TAG, "==================== Wavin YAML SUGGESTION BEGIN ====================");
   for (const auto &block : sections) {
     if (block.empty()) continue;
-    std::istringstream stream(block);
-    std::string line;
     std::string chunk;
     constexpr size_t CHUNK_MAX = 200;  // keep well under ESPHome logger chunk limit
-    while (std::getline(stream, line)) {
+    size_t pos = 0;
+    while (pos < block.size()) {  // split on '\n' like std::getline (no trailing empty line)
+      size_t nl = block.find('\n', pos);
+      std::string line = block.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+      pos = (nl == std::string::npos) ? block.size() : nl + 1;
       if (!chunk.empty()) chunk += '\n';
       chunk += line;
       if (chunk.size() >= CHUNK_MAX) {
