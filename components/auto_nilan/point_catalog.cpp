@@ -187,6 +187,8 @@ static const PointDef CTS602_POINTS[] = {
     PT("heat_select", "Heat source", 1209, HR, KIND_SELECT, 0, PF_WRITABLE | PF_DIAG, 0, 4, "", "No heating|Heat pump only|HP + afterheat|Afterheat only|Afterheat + HP", 0),
 
     // --- Compressor --------------------------------------------------------
+    PT("compressor", "Compressor", 109, HR, KIND_BINARY, 0, PF_NONE, 0, 1, "", nullptr, CAP_COMPRESSOR),
+    PT("compressor_2", "Compressor 2", 110, HR, KIND_BINARY, 0, PF_NONE, 0, 1, "", nullptr, CAP_COMPRESSOR),
     PT("cond_temp_min", "Condenser temperature low curve", 1500, HR, KIND_NUMBER, -2, PF_WRITABLE | PF_DIAG, 0, 100, U_TEMP, nullptr, CAP_COMPRESSOR),
     PT("cond_temp_max", "Condenser temperature high curve", 1501, HR, KIND_NUMBER, -2, PF_WRITABLE | PF_DIAG, 0, 100, U_TEMP, nullptr, CAP_COMPRESSOR),
     PT("compressor_start_temp", "Compressor start temperature", 1502, HR, KIND_NUMBER, -2, PF_WRITABLE | PF_DIAG, -20, 30, U_TEMP, nullptr, CAP_COMPRESSOR),

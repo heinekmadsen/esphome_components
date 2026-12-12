@@ -297,7 +297,8 @@ AutoNilan::ProbeResult AutoNilan::probe_hot_water_() {
 AutoNilan::ProbeResult AutoNilan::probe_central_heat_() {
   uint16_t value = 0;
   bool setpoint = false;
-  bool temperature = false;
+  bool return_ok = false;
+  bool supply_ok = false;
   bool any_unknown = false;
 
   auto probe = [&](uint8_t reg, uint16_t address, const char *name) {
@@ -310,21 +311,21 @@ AutoNilan::ProbeResult AutoNilan::probe_central_heat_() {
 
   if (probe(REG_INPUT, 1800, "ir1800")) {
     const float temp = (float) (int16_t) value * 0.01f;
-    if (temp > -30.0f && temp < 120.0f)
+    if (temp > 0.0f && temp < 120.0f)
       setpoint = true;
   }
   if (probe(REG_INPUT, 213, "ir213")) {
     const float temp = (float) (int16_t) value * 0.01f;
-    if (temp > -10.0f && temp < 120.0f)
-      temperature = true;
+    if (temp > 0.0f && temp < 120.0f)
+      return_ok = true;
   }
   if (probe(REG_INPUT, 214, "ir214")) {
     const float temp = (float) (int16_t) value * 0.01f;
-    if (temp > -10.0f && temp < 120.0f)
-      temperature = true;
+    if (temp > 0.0f && temp < 120.0f)
+      supply_ok = true;
   }
 
-  if (setpoint && temperature)
+  if (setpoint && return_ok && supply_ok)
     return ProbeResult::SUPPORTED;
   if (any_unknown)
     return ProbeResult::UNKNOWN;
@@ -341,6 +342,8 @@ void AutoNilan::probe_capabilities_() {
     if (this->read_raw_(REG_HOLDING, 4108, value) && value >= 1)
       this->caps_ |= CAP_RH;
     if (this->read_raw_(REG_INPUT, 1500, value) && value > 0)
+      this->caps_ |= CAP_COMPRESSOR;
+    if (model_has_cooling(this->model_))
       this->caps_ |= CAP_COMPRESSOR;
     if (this->read_raw_(REG_INPUT, 3000, value) && value <= 1)
       this->caps_ |= CAP_BYPASS;
