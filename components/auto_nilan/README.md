@@ -110,6 +110,12 @@ After detection the component probes capabilities (RH, CO2, VOC, cooling,
 heating, hot water, compressor, bypass, central heat, preheat, expansion,
 pressure) and filters the catalog (196 CTS602 points, 87 CTS400 points).
 
+Capability detection is evidence-based: a register answering is not treated as
+proof that optional hardware exists. Hot water can be confirmed from the type,
+tank temperatures or setpoints; central heat requires plausible temperatures and
+a setpoint. Unknown hot-water read-only points are kept, while writable controls
+are only created when the feature is confirmed.
+
 ## Automatic commissioning
 
 Commissioning is not a one-time setup step you have to trigger:

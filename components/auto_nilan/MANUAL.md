@@ -168,6 +168,22 @@ A manual **Commission** press starts a new attempt immediately.
 The pruned list is not permanent: it is rebuilt on every boot/commission. A point
 that works later will come back automatically.
 
+### Capability evidence
+
+A register answering is not proof that optional hardware is installed. The
+component now uses positive evidence and a tri-state result:
+
+- Hot water is confirmed by `IR1700` type `1..3`, plausible `IR211`/`IR212`
+  temperatures, or plausible `HR1700`/`HR1701` setpoints.
+- Model `19` (VP 18 med køl), VGU 250 and Combi 300 are treated as likely
+  hot-water families when the probes are inconclusive.
+- Central heating requires a plausible `IR1800` setpoint and a plausible
+  `IR213`/`IR214` temperature; `-40 °C` and sentinels are rejected.
+- A timeout or CRC error is `UNKNOWN`, not “unsupported”. Unknown hot-water
+  read-only points are kept; writable hot-water controls require confirmation.
+- Only Modbus exception `0x02` or a clear repeated sentinel removes an optional
+  point. Failed optional blocks are split and retried individually.
+
 ## Diagnostics
 
 The `status` text sensor reports:
@@ -177,7 +193,10 @@ The `status` text sensor reports:
 | `online` | Last poll succeeded |
 | `commissioned` | A controller was detected and the point list was built |
 | `profile` / `model` / `model_name` | Detected controller |
-| `caps` | Probed capabilities |
+| `caps` | Confirmed capabilities |
+| `caps_unknown` | Features that could not be proven absent |
+| `bus_version` | CTS602 bus/protocol version |
+| `probes` | Raw capability probe values |
 | `points` / `present` | Catalog candidates vs points that responded |
 | `poll_ms` / `polls` | Poll duration and count |
 | `tx` / `retries` / `failures` / `timeouts` / `crc_errors` / `exceptions` | Modbus counters |

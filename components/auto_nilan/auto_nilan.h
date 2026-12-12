@@ -50,15 +50,21 @@ class AutoNilan : public PollingComponent, public uart::UARTDevice {
   bool commissioned() const { return this->commissioned_; }
 
  protected:
+  enum class ProbeResult : uint8_t { SUPPORTED, UNSUPPORTED, UNKNOWN };
+
   struct RuntimePoint {
     const PointDef *def{nullptr};
     float value{NAN};
     bool present{false};
     bool fresh{false};
+    uint32_t last_ok_ms{0};
   };
 
   bool detect_profile_();
   void probe_capabilities_();
+  ProbeResult probe_hot_water_();
+  ProbeResult probe_central_heat_();
+  void add_probe_(const char *name, bool ok, uint16_t value);
   void build_point_list_();
   void probe_optional_points_();
   bool poll_once_();
@@ -86,7 +92,9 @@ class AutoNilan : public PollingComponent, public uart::UARTDevice {
 
   Profile profile_{PROFILE_UNKNOWN};
   uint16_t model_{0};
+  uint16_t bus_version_{0};
   uint16_t caps_{0};
+  uint16_t caps_unknown_{0};
   bool commissioned_{false};
   uint32_t commission_attempts_{0};
   uint32_t last_commission_attempt_ms_{0};
@@ -108,6 +116,7 @@ class AutoNilan : public PollingComponent, public uart::UARTDevice {
   size_t topology_publish_offset_{0};
   uint32_t topology_publish_next_ms_{0};
   std::string last_error_;
+  std::string probe_json_;
 
   std::string topology_json_;
   std::string values_json_;

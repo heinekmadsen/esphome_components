@@ -445,6 +445,20 @@ bool model_has_cooling(uint16_t model) {
   }
 }
 
+bool model_likely_has_hot_water(uint16_t model) {
+  // VP18 with cooling, VGU hot-water heat pumps and Combi 300 are known
+  // domestic-hot-water families. Other models must prove it with registers.
+  switch (model) {
+    case 19:  // VP 18 med koel
+    case 22:  // VGU 250 brugsvands varmepumpe
+    case 23:  // VGU 250 brugsvands varmepumpe med elkedel
+    case 33:  // Combi 300
+      return true;
+    default:
+      return false;
+  }
+}
+
 uint16_t caps_from_model(uint16_t model) {
   uint16_t caps = CAP_HEATING;
   if (model_has_cooling(model))

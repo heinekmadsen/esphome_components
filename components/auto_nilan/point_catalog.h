@@ -73,6 +73,7 @@ const PointDef *catalog_points(Profile profile);
 size_t catalog_size(Profile profile);
 const char *model_name(uint16_t model);
 bool model_has_cooling(uint16_t model);
+bool model_likely_has_hot_water(uint16_t model);
 uint16_t caps_from_model(uint16_t model);
 const char *profile_name(Profile profile);
 const char *cap_name(uint16_t cap);

@@ -28,6 +28,7 @@ static constexpr size_t TEXT_STATE_CHUNK_SIZE = 2048;
 // of the same entity inside one API batch. Space chunks beyond the default
 // 100 ms batch delay so each one is sent as its own state update.
 static constexpr uint32_t TEXT_STATE_CHUNK_INTERVAL_MS = 300;
+static constexpr uint32_t STALE_AFTER_MS = 300000;
 
 static void json_escape(std::string &out, const char *text) {
   if (text == nullptr)
@@ -172,6 +173,18 @@ void AutoNilan::set_error_(const std::string &error) {
   }
 }
 
+void AutoNilan::add_probe_(const char *name, bool ok, uint16_t value) {
+  if (this->probe_json_.size() > 1)
+    this->probe_json_ += ',';
+  this->probe_json_ += '"';
+  this->probe_json_ += name;
+  this->probe_json_ += "\":";
+  if (ok)
+    this->probe_json_ += std::to_string(value);
+  else
+    this->probe_json_ += "null";
+}
+
 bool AutoNilan::read_raw_(uint8_t reg_type, uint16_t address, uint16_t &value) {
   std::vector<uint16_t> out;
   const uint8_t fc = reg_type == REG_HOLDING ? 0x03 : 0x04;
@@ -201,12 +214,18 @@ bool AutoNilan::write_raw_(uint16_t address, uint16_t value) {
 bool AutoNilan::detect_profile_() {
   uint16_t bus_version = 0;
   uint16_t model = 0;
-  const bool bus_ok = this->read_raw_(REG_INPUT, 0, bus_version);
-  const bool model_ok = this->read_raw_(REG_HOLDING, 1000, model);
+  bool bus_ok = this->read_raw_(REG_INPUT, 0, bus_version);
+  bool model_ok = this->read_raw_(REG_HOLDING, 1000, model);
+  // A single noisy identity read must not send a CTS602 down the CTS400 path.
+  if (!bus_ok)
+    bus_ok = this->read_raw_(REG_INPUT, 0, bus_version);
+  if (!model_ok)
+    model_ok = this->read_raw_(REG_HOLDING, 1000, model);
 
-  if (bus_ok && model_ok && bus_version > 0 && bus_version < 200 && model <= 40) {
+  if (bus_ok && model_ok && bus_version > 0 && bus_version < 200 && model > 0 && model <= 40) {
     this->profile_ = PROFILE_CTS602;
     this->model_ = model;
+    this->bus_version_ = bus_version;
     this->caps_ = caps_from_model(model);
     return true;
   }
@@ -224,27 +243,122 @@ bool AutoNilan::detect_profile_() {
   return false;
 }
 
+AutoNilan::ProbeResult AutoNilan::probe_hot_water_() {
+  uint16_t value = 0;
+  bool any_present = false;
+  bool any_unknown = false;
+  bool any_absent = false;
+  bool explicit_zero = false;
+  bool supported = false;
+
+  auto probe = [&](uint8_t reg, uint16_t address, const char *name) {
+    const bool ok = this->read_raw_(reg, address, value);
+    this->add_probe_(name, ok, value);
+    if (ok)
+      any_present = true;
+    else if (this->stats_.last_exception == 0x02)
+      any_absent = true;
+    else
+      any_unknown = true;
+    return ok;
+  };
+
+  if (probe(REG_INPUT, 1700, "ir1700")) {
+    if (value >= 1 && value <= 3)
+      supported = true;
+    else if (value == 0)
+      explicit_zero = true;
+  }
+
+  if (probe(REG_INPUT, 211, "ir211")) {
+    const float temp = (float) (int16_t) value * 0.01f;
+    if (temp > -10.0f && temp < 120.0f)
+      supported = true;
+  }
+  if (probe(REG_INPUT, 212, "ir212")) {
+    const float temp = (float) (int16_t) value * 0.01f;
+    if (temp > -10.0f && temp < 120.0f)
+      supported = true;
+  }
+  if (probe(REG_HOLDING, 1700, "hr1700") && value >= 500 && value <= 8000)
+    supported = true;
+  if (probe(REG_HOLDING, 1701, "hr1701") && value >= 500 && value <= 8000)
+    supported = true;
+
+  if (supported || model_likely_has_hot_water(this->model_))
+    return ProbeResult::SUPPORTED;
+  if (any_unknown)
+    return ProbeResult::UNKNOWN;
+  if (explicit_zero || any_absent)
+    return ProbeResult::UNSUPPORTED;
+  return ProbeResult::UNKNOWN;
+}
+
+AutoNilan::ProbeResult AutoNilan::probe_central_heat_() {
+  uint16_t value = 0;
+  bool setpoint = false;
+  bool temperature = false;
+  bool any_unknown = false;
+
+  auto probe = [&](uint8_t reg, uint16_t address, const char *name) {
+    const bool ok = this->read_raw_(reg, address, value);
+    this->add_probe_(name, ok, value);
+    if (!ok && this->stats_.last_exception != 0x02)
+      any_unknown = true;
+    return ok;
+  };
+
+  if (probe(REG_INPUT, 1800, "ir1800")) {
+    const float temp = (float) (int16_t) value * 0.01f;
+    if (temp > -30.0f && temp < 120.0f)
+      setpoint = true;
+  }
+  if (probe(REG_INPUT, 213, "ir213")) {
+    const float temp = (float) (int16_t) value * 0.01f;
+    if (temp > -10.0f && temp < 120.0f)
+      temperature = true;
+  }
+  if (probe(REG_INPUT, 214, "ir214")) {
+    const float temp = (float) (int16_t) value * 0.01f;
+    if (temp > -10.0f && temp < 120.0f)
+      temperature = true;
+  }
+
+  if (setpoint && temperature)
+    return ProbeResult::SUPPORTED;
+  if (any_unknown)
+    return ProbeResult::UNKNOWN;
+  return ProbeResult::UNSUPPORTED;
+}
+
 void AutoNilan::probe_capabilities_() {
   uint16_t value = 0;
+  this->caps_unknown_ = 0;
+  this->probe_json_ = "{";
   if (this->profile_ == PROFILE_CTS602) {
     if (this->read_raw_(REG_INPUT, 3003, value) && value == 1)
       this->caps_ |= CAP_CO2;
     if (this->read_raw_(REG_HOLDING, 4108, value) && value >= 1)
       this->caps_ |= CAP_RH;
-    if (this->read_raw_(REG_INPUT, 1700, value) && value > 0)
-      this->caps_ |= CAP_HOT_WATER;
     if (this->read_raw_(REG_INPUT, 1500, value) && value > 0)
       this->caps_ |= CAP_COMPRESSOR;
-    if (this->read_raw_(REG_INPUT, 3000, value))
+    if (this->read_raw_(REG_INPUT, 3000, value) && value <= 1)
       this->caps_ |= CAP_BYPASS;
-    if (this->read_raw_(REG_INPUT, 1800, value))
-      this->caps_ |= CAP_CENTRAL_HEAT;
-    if (this->read_raw_(REG_INPUT, 2100, value))
+    if (this->read_raw_(REG_INPUT, 2100, value) && value != 0xFFFF && value != 0x8000)
       this->caps_ |= CAP_PREHEAT;
     if (this->read_raw_(REG_INPUT, 3101, value) && value == 12)
       this->caps_ |= CAP_EXPANSION;
-    if (this->read_raw_(REG_INPUT, 2200, value))
+    if (this->read_raw_(REG_INPUT, 2200, value) && value <= 1)
       this->caps_ |= CAP_PRESSURE;
+
+    const ProbeResult hot_water = this->probe_hot_water_();
+    if (hot_water == ProbeResult::SUPPORTED)
+      this->caps_ |= CAP_HOT_WATER;
+    else if (hot_water == ProbeResult::UNKNOWN)
+      this->caps_unknown_ |= CAP_HOT_WATER;
+
+    if (this->probe_central_heat_() == ProbeResult::SUPPORTED)
+      this->caps_ |= CAP_CENTRAL_HEAT;
   } else if (this->profile_ == PROFILE_CTS400) {
     this->caps_ = CAP_RH;
     if (this->read_raw_(REG_HOLDING, 48, value)) {
@@ -258,6 +372,7 @@ void AutoNilan::probe_capabilities_() {
     if (this->read_raw_(REG_HOLDING, 57, value))
       this->caps_ |= CAP_HEATING;
   }
+  this->probe_json_ += "}";
 }
 
 void AutoNilan::build_point_list_() {
@@ -267,8 +382,12 @@ void AutoNilan::build_point_list_() {
   this->points_.reserve(count);
   for (size_t i = 0; i < count; i++) {
     const PointDef &def = defs[i];
-    if (def.req_cap != 0 && (this->caps_ & def.req_cap) == 0)
-      continue;
+    if (def.req_cap != 0 && (this->caps_ & def.req_cap) == 0) {
+      // An unconfirmed feature may still expose safe read-only diagnostics.
+      // Writable controls require positive confirmation.
+      if ((this->caps_unknown_ & def.req_cap) == 0 || (def.flags & PF_WRITABLE) != 0)
+        continue;
+    }
     RuntimePoint point;
     point.def = &def;
     point.present = true;
@@ -307,21 +426,49 @@ void AutoNilan::probe_optional_points_() {
     }
 
     std::vector<uint16_t> raw;
-    const bool ok = this->read_block_(reg, start, count, raw) && raw.size() >= count;
+    const bool block_ok = this->read_block_(reg, start, count, raw) && raw.size() >= count;
+    if (!block_ok) {
+      ESP_LOGD(TAG, "Optional block failed reg=%s addr=%u count=%u, probing individually",
+               reg == REG_HOLDING ? "holding" : "input", (unsigned) start, (unsigned) count);
+    }
+
     for (size_t k = i; k <= last; k++) {
       RuntimePoint &point = this->points_[order[k]];
+      uint16_t value = 0xFFFF;
+      bool ok = false;
+      if (block_ok) {
+        value = raw[(size_t) (point.def->addr - start)];
+        ok = true;
+      } else {
+        std::vector<uint16_t> single;
+        ok = this->read_block_(reg, point.def->addr, 1, single) && single.size() >= 1;
+        if (ok)
+          value = single[0];
+      }
+
       if (!ok) {
-        point.present = false;
+        if (this->stats_.last_exception == 0x02) {
+          ESP_LOGW(TAG, "Optional point '%s' (%s %u) reports illegal address, removing", point.def->key,
+                   reg == REG_HOLDING ? "HR" : "IR", (unsigned) point.def->addr);
+          point.present = false;
+          this->topology_dirty_ = true;
+        } else {
+          // A timeout/CRC error is not proof that the feature is absent.
+          point.fresh = false;
+        }
         continue;
       }
-      const uint16_t value = raw[(size_t) (point.def->addr - start)];
       if (value == 0xFFFF || value == 0x8000) {
         point.present = false;
+        this->topology_dirty_ = true;
         continue;
       }
       point.value = decode_(*point.def, value);
       point.fresh = true;
+      point.last_ok_ms = millis();
       point.present = plausible_(*point.def, point.value);
+      if (!point.present)
+        this->topology_dirty_ = true;
     }
     i = last + 1;
   }
@@ -360,13 +507,25 @@ bool AutoNilan::poll_once_() {
       count++;
     }
 
+    for (size_t k = i; k <= last; k++)
+      this->points_[order[k]].fresh = false;
+
     std::vector<uint16_t> raw;
     if (this->read_block_(reg, start, count, raw) && raw.size() >= count) {
       any_ok = true;
       for (size_t k = i; k <= last; k++) {
         RuntimePoint &point = this->points_[order[k]];
-        point.value = decode_(*point.def, raw[(size_t) (point.def->addr - start)]);
+        const uint16_t raw_value = raw[(size_t) (point.def->addr - start)];
+        if (raw_value == 0xFFFF || raw_value == 0x8000) {
+          point.value = NAN;
+          point.fresh = false;
+          point.present = false;
+          this->topology_dirty_ = true;
+          continue;
+        }
+        point.value = decode_(*point.def, raw_value);
         point.fresh = true;
+        point.last_ok_ms = millis();
       }
     } else if (count > 1) {
       // Some controllers reject a whole block when a single register in it is
@@ -379,9 +538,17 @@ bool AutoNilan::poll_once_() {
         RuntimePoint &point = this->points_[order[k]];
         std::vector<uint16_t> single;
         if (this->read_block_(reg, point.def->addr, 1, single) && single.size() >= 1) {
+          if (single[0] == 0xFFFF || single[0] == 0x8000) {
+            point.value = NAN;
+            point.fresh = false;
+            point.present = false;
+            this->topology_dirty_ = true;
+            continue;
+          }
           any_ok = true;
           point.value = decode_(*point.def, single[0]);
           point.fresh = true;
+          point.last_ok_ms = millis();
         } else if (this->stats_.last_exception == 0x02) {
           ESP_LOGW(TAG, "Point '%s' (%s %u) reports illegal address, removing", point.def->key,
                    reg == REG_HOLDING ? "HR" : "IR", (unsigned) point.def->addr);
@@ -420,7 +587,10 @@ void AutoNilan::commission() {
   this->last_commission_attempt_ms_ = millis();
   this->profile_ = PROFILE_UNKNOWN;
   this->model_ = 0;
+  this->bus_version_ = 0;
   this->caps_ = 0;
+  this->caps_unknown_ = 0;
+  this->probe_json_ = "{}";
   this->commissioned_ = false;
   this->points_.clear();
   this->topology_json_.clear();
@@ -732,6 +902,8 @@ void AutoNilan::build_values_(std::string &out) {
   for (const auto &point : this->points_) {
     if (!point.present || std::isnan(point.value))
       continue;
+    if (!point.fresh && point.last_ok_ms != 0 && (uint32_t) (millis() - point.last_ok_ms) > STALE_AFTER_MS)
+      continue;
     if (!first)
       out += ',';
     first = false;
@@ -756,8 +928,14 @@ void AutoNilan::build_status_(std::string &out) {
   out += std::to_string(this->model_);
   out += ",\"model_name\":\"";
   json_escape(out, model_name(this->model_));
-  out += "\",\"caps\":";
+  out += "\",\"bus_version\":";
+  out += std::to_string(this->bus_version_);
+  out += ",\"caps\":";
   append_caps(out, this->caps_);
+  out += ",\"caps_unknown\":";
+  append_caps(out, this->caps_unknown_);
+  out += ",\"probes\":";
+  out += this->probe_json_.empty() ? "{}" : this->probe_json_;
   out += ",\"points\":";
   out += std::to_string(this->points_.size());
   size_t present = 0;
