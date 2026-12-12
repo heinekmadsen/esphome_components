@@ -135,7 +135,10 @@ static const PointDef CTS602_POINTS[] = {
     PT("inlet_speed_out", "Inlet fan output", 201, HR, KIND_SENSOR, -2, PF_NONE, 0, 0, "%", nullptr, 0),
     PT("airheat_capacity_out", "After-heater output", 202, HR, KIND_SENSOR, -2, PF_DIAG, 0, 0, "%", nullptr, CAP_HEATING),
     PT("central_heat_capacity_out", "Central heater output", 203, HR, KIND_SENSOR, -2, PF_DIAG, 0, 0, "%", nullptr, CAP_CENTRAL_HEAT),
-    PT("compressor_capacity_out", "Compressor output", 204, HR, KIND_SENSOR, -2, PF_DIAG, 0, 0, "%", nullptr, CAP_COMPRESSOR),
+    // CprCap is meaningful for modulated hot-gas compressors. On/off
+    // compressors can report 0 % while running, so keep this diagnostic
+    // disabled by default instead of showing a misleading value.
+    PT("compressor_capacity_out", "Compressor output", 204, HR, KIND_SENSOR, -2, PF_DIAG | PF_DISABLED, 0, 0, "%", nullptr, CAP_COMPRESSOR),
     PT("preheat_capacity_out", "Preheater output", 205, HR, KIND_SENSOR, -2, PF_DIAG, 0, 0, "%", nullptr, CAP_PREHEAT),
     PT("rotor_exchanger", "Rotor exchanger", 206, HR, KIND_SENSOR, -2, PF_DIAG, 0, 0, "%", nullptr, 0),
 
