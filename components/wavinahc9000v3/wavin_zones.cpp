@@ -88,6 +88,29 @@ bool WavinAHC9000::zone_validate_(uint8_t zone, uint16_t mask, const std::string
 // --- persistence -----------------------------------------------------------
 
 void WavinAHC9000::zones_load_() {
+#ifdef USE_ESP8266
+  // The full blob does not fit ESP8266 preference storage; see ZonesCompactBlob.
+  this->zones_pref_ = global_preferences->make_preference<ZonesCompactBlob>(WAVIN_ZONES_COMPACT_TYPE);
+
+  ZonesCompactBlob stored{};
+  bool ok = this->zones_pref_.load(&stored);
+  if (ok && stored.version == WAVIN_ZONES_COMPACT_VERSION) {
+    zones_unpack(stored, this->zones_);
+    uint8_t n = 0;
+    for (auto &z : this->zones_.zones)
+      if (z.enabled) n++;
+    ESP_LOGCONFIG(TAG, "Restored %u configured zone(s) from preferences", n);
+    return;
+  }
+  if (ok) {
+    ESP_LOGW(TAG, "Zone preferences version mismatch (ver=%u) - reinitialising", (unsigned) stored.version);
+  }
+  memset(&this->zones_, 0, sizeof(this->zones_));
+  this->zones_.magic = WAVIN_ZONES_MAGIC;
+  this->zones_.version = WAVIN_ZONES_VERSION;
+  for (auto &z : this->zones_.zones) z.target_c = WAVIN_ZONE_DEFAULT_TARGET_C;
+  return;
+#else
   this->zones_pref_ = global_preferences->make_preference<ZonesBlob>(WAVIN_ZONES_MAGIC);
 
   ZonesBlob loaded{};
@@ -107,7 +130,8 @@ void WavinAHC9000::zones_load_() {
   memset(&this->zones_, 0, sizeof(this->zones_));
   this->zones_.magic = WAVIN_ZONES_MAGIC;
   this->zones_.version = WAVIN_ZONES_VERSION;
-  for (auto &z : this->zones_.zones) z.target_c = 21.0f;
+  for (auto &z : this->zones_.zones) z.target_c = WAVIN_ZONE_DEFAULT_TARGET_C;
+#endif
 }
 
 // Compare-before-save. NVS lives in flash, and flash sectors only survive
@@ -115,6 +139,23 @@ void WavinAHC9000::zones_load_() {
 // interval) would destroy the sector within weeks. Zone config only changes
 // during commissioning, so a byte-compare guard makes wear a non-issue.
 void WavinAHC9000::zones_save_() {
+#ifdef USE_ESP8266
+  ZonesCompactBlob now{};
+  zones_pack(this->zones_, now);
+  ZonesCompactBlob stored{};
+  if (this->zones_pref_.load(&stored) && memcmp(&stored, &now, sizeof(now)) == 0) {
+    ESP_LOGV(TAG, "Zone config unchanged - skipping preference write");
+    return;
+  }
+  if (this->zones_pref_.save(&now)) {
+    ESP_LOGD(TAG, "Zone config saved to preferences");
+  } else if (!this->zones_save_warned_) {
+    this->zones_save_warned_ = true;
+    ESP_LOGW(TAG, "Could not save zone config - ESP8266 preference storage is full; settings will not survive a "
+                  "reboot");
+  }
+  return;
+#else
   ZonesBlob current{};
   if (this->zones_pref_.load(&current) && memcmp(&current, &this->zones_, sizeof(ZonesBlob)) == 0) {
     ESP_LOGV(TAG, "Zone config unchanged - skipping NVS write");
@@ -125,6 +166,7 @@ void WavinAHC9000::zones_save_() {
   } else {
     ESP_LOGW(TAG, "Failed to save zone config to NVS");
   }
+#endif
 }
 
 // --- commissioning API (ESP32 state only; never touches Modbus) ------------

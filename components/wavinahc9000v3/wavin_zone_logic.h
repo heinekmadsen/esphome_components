@@ -6,11 +6,101 @@
 // natively on a host compiler (see test/test_zone_logic.cpp) instead of only
 // being exercised on-device.
 
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace esphome {
 namespace wavinahc9000v3 {
+
+// Fixed pool size. Entities are compile-time in ESPHome, so the pool is compiled once and
+// individual slots are populated at runtime from Home Assistant.
+static constexpr uint8_t WAVIN_MAX_ZONES = 16;
+static constexpr uint8_t WAVIN_ZONE_NAME_LEN = 24;
+
+// Persisted-to-NVS zone configuration. POD only, no pointers/std::string, so it can be
+// written as a flat blob. Fast-changing runtime state deliberately lives in ZoneRuntime
+// instead, so it never triggers a flash write.
+struct ZoneConfigPod {
+  uint16_t channel_mask;             // bit0 = channel 1 ... bit15 = channel 16
+  float target_c;
+  uint8_t enabled;
+  char name[WAVIN_ZONE_NAME_LEN];
+} __attribute__((packed));
+
+struct ZonesBlob {
+  uint32_t magic;
+  uint16_t version;
+  uint16_t reserved;
+  ZoneConfigPod zones[WAVIN_MAX_ZONES];
+} __attribute__((packed));
+
+static constexpr uint32_t WAVIN_ZONES_MAGIC = 0x5A4E5731;  // "ZNW1"
+// Bumped whenever ZonesBlob changes shape. A mismatch reinitialises the blob,
+// so saved targets fall back to their defaults once rather than being misread.
+static constexpr uint16_t WAVIN_ZONES_VERSION = 2;
+
+// ---------------------------------------------------------------------------
+// Compact persisted form, used on ESP8266 only.
+//
+// ESP8266 preferences are a few hundred bytes: the RTC area is 96 words (+32)
+// shared with every other component, and the flash area is 128 words. The full
+// ZonesBlob above is 126 words, which can never be allocated there, so nothing
+// would be restored. This form keeps only what cannot be re-derived from the
+// YAML - channel mask, target and on/off - and drops the names: rooms defined
+// in the YAML take their name from the config on every boot, and a zone
+// commissioned at runtime is restored as "Zone N". 84 bytes = 21 words (+1 CRC).
+// ---------------------------------------------------------------------------
+struct ZoneCompactPod {
+  uint16_t channel_mask;
+  int16_t target_dc;  // target in tenths of a degree C; 0 = unset
+  uint8_t enabled;
+} __attribute__((packed));
+
+struct ZonesCompactBlob {
+  uint16_t version;
+  uint16_t reserved;
+  ZoneCompactPod zones[WAVIN_MAX_ZONES];
+} __attribute__((packed));
+
+static constexpr uint32_t WAVIN_ZONES_COMPACT_TYPE = 0x5A4E5732;  // "ZNW2"
+static constexpr uint16_t WAVIN_ZONES_COMPACT_VERSION = 1;
+
+static constexpr float WAVIN_ZONE_DEFAULT_TARGET_C = 21.0f;
+
+inline void zones_pack(const ZonesBlob &in, ZonesCompactBlob &out) {
+  std::memset(&out, 0, sizeof(out));
+  out.version = WAVIN_ZONES_COMPACT_VERSION;
+  for (uint8_t i = 0; i < WAVIN_MAX_ZONES; i++) {
+    const ZoneConfigPod &z = in.zones[i];
+    out.zones[i].channel_mask = z.channel_mask;
+    out.zones[i].enabled = z.enabled ? 1 : 0;
+    long dc = 0;
+    if (!std::isnan(z.target_c)) {
+      dc = std::lround(z.target_c * 10.0f);
+      if (dc < 0) dc = 0;
+      if (dc > 32767) dc = 32767;
+    }
+    out.zones[i].target_dc = (int16_t) dc;
+  }
+}
+
+// Rebuilds the in-RAM blob. Everything not stored (names) is reset to a sane
+// default, so a zone that has channels but no name is labelled "Zone N".
+inline void zones_unpack(const ZonesCompactBlob &in, ZonesBlob &out) {
+  std::memset(&out, 0, sizeof(out));
+  out.magic = WAVIN_ZONES_MAGIC;
+  out.version = WAVIN_ZONES_VERSION;
+  for (uint8_t i = 0; i < WAVIN_MAX_ZONES; i++) {
+    ZoneConfigPod &z = out.zones[i];
+    z.channel_mask = in.zones[i].channel_mask;
+    z.enabled = in.zones[i].enabled ? 1 : 0;
+    z.target_c = in.zones[i].target_dc > 0 ? (float) in.zones[i].target_dc / 10.0f : WAVIN_ZONE_DEFAULT_TARGET_C;
+    if (z.channel_mask != 0) std::snprintf(z.name, WAVIN_ZONE_NAME_LEN, "Zone %u", (unsigned) (i + 1));
+  }
+}
 
 // Parses "3,4" / "3 4" / "3;4" into a channel bitmask (bit0 = channel 1).
 // Returns false on a non-numeric token, a channel outside 1..16, or an empty
