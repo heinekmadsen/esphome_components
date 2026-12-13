@@ -9,6 +9,10 @@
 
 #include <cstdio>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <iomanip>
+#include <sstream>
 
 using namespace esphome::wavinahc9000v4;
 
@@ -119,12 +123,128 @@ static void test_should_write_setpoint() {
   std::printf("    (1 h of 10 s polling produced %d setpoint writes)\n", writes);
 }
 
+// The compact form exists so zone state fits ESP8266 preference storage (96
+// words of RTC shared with other components). Fail the build if it grows.
+static_assert(sizeof(ZonesCompactBlob) == 84, "compact blob layout changed - bump WAVIN_ZONES_COMPACT_VERSION");
+static_assert((sizeof(ZonesCompactBlob) + 3) / 4 + 1 <= 24, "compact blob no longer fits ESP8266 preferences");
+
+static ZonesBlob fresh_blob() {
+  ZonesBlob b;
+  std::memset(&b, 0, sizeof(b));
+  b.magic = WAVIN_ZONES_MAGIC;
+  b.version = WAVIN_ZONES_VERSION;
+  for (auto &z : b.zones) z.target_c = WAVIN_ZONE_DEFAULT_TARGET_C;
+  return b;
+}
+
+static void test_compact_roundtrip() {
+  std::printf("compact zone blob\n");
+  ZonesBlob in = fresh_blob();
+  in.zones[0] = {0x0001, 22.5f, 1, "Bad"};
+  in.zones[2] = {0x000C, 19.3f, 0, "Living"};   // channels 3+4, switched off
+  in.zones[15] = {0x8000, 35.0f, 1, "Last"};
+  ZonesCompactBlob c;
+  zones_pack(in, c);
+  ZonesBlob out;
+  zones_unpack(c, out);
+
+  CHECK(out.zones[0].channel_mask == 0x0001 && out.zones[0].enabled == 1, "zone 1 mask/enabled survive");
+  CHECK(std::fabs(out.zones[0].target_c - 22.5f) < 0.001f, "zone 1 target survives");
+  CHECK(out.zones[2].channel_mask == 0x000C && out.zones[2].enabled == 0, "zone 3 off state survives");
+  CHECK(std::fabs(out.zones[2].target_c - 19.3f) < 0.05f, "zone 3 target within 0.05 C");
+  CHECK(out.zones[15].channel_mask == 0x8000 && std::fabs(out.zones[15].target_c - 35.0f) < 0.001f, "zone 16 survives");
+  CHECK(out.zones[0].name[0] == '\0', "names are not persisted; they stay empty so the Zone (1+2) label is derived");
+  CHECK(out.zones[1].channel_mask == 0 && out.zones[1].name[0] == '\0', "empty slot stays empty");
+  CHECK(std::fabs(out.zones[1].target_c - 21.0f) < 0.001f, "empty slot keeps the 21 C default");
+  CHECK(out.magic == WAVIN_ZONES_MAGIC && out.version == WAVIN_ZONES_VERSION, "unpack sets blob header");
+
+  // Packing what was just unpacked must be byte-identical, or the
+  // compare-before-save guard would rewrite flash on every change event.
+  ZonesCompactBlob again;
+  zones_pack(out, again);
+  CHECK(std::memcmp(&c, &again, sizeof(c)) == 0, "pack(unpack(x)) is stable");
+}
+
+static void test_compact_edge_cases() {
+  std::printf("compact zone blob edge cases\n");
+  ZonesBlob in = fresh_blob();
+  in.zones[0] = {0x0001, NAN, 1, "nan"};
+  in.zones[1] = {0x0002, -5.0f, 1, "neg"};
+  in.zones[2] = {0x0004, 99999.0f, 1, "huge"};
+  in.zones[3] = {0x0008, 21.0f, 7, "flag"};  // any non-zero enabled byte means on
+  ZonesCompactBlob c;
+  zones_pack(in, c);
+  ZonesBlob out;
+  zones_unpack(c, out);
+  CHECK(std::fabs(out.zones[0].target_c - 21.0f) < 0.001f, "NaN target falls back to 21 C");
+  CHECK(std::fabs(out.zones[1].target_c - 21.0f) < 0.001f, "negative target falls back to 21 C");
+  CHECK(out.zones[2].target_c > 0.0f && out.zones[2].target_c < 3300.0f, "huge target is clamped, not wrapped");
+  CHECK(out.zones[3].enabled == 1, "enabled is normalised to 0/1");
+
+  // Rebuilding from an all-zero blob must not leave garbage in the unused tail.
+  ZonesCompactBlob zero;
+  std::memset(&zero, 0, sizeof(zero));
+  ZonesBlob z;
+  std::memset(&z, 0xAA, sizeof(z));
+  zones_unpack(zero, z);
+  CHECK(z.zones[5].channel_mask == 0 && z.zones[5].name[0] == '\0' && z.zones[5].name[23] == '\0',
+        "unpack clears the whole destination");
+}
+
+static void test_strbuf() {
+  std::printf("StrBuf matches ostringstream\n");
+  const std::string name = "Bad & K\xc3\xb8kken \xe2\x80\x93 x";
+  const char *pre = "  # ";
+  std::ostringstream a;
+  StrBuf b;
+  a << "climate:\n" << pre << "- name: \"" << name << "\"\n" << "ch: " << (int) 16 << (int) 0 << (int) -7 << ','
+    << (unsigned) 4000000000u << "\n";
+  b << "climate:\n" << pre << "- name: \"" << name << "\"\n" << "ch: " << (int) 16 << (int) 0 << (int) -7 << ','
+    << (unsigned) 4000000000u << "\n";
+  CHECK(a.str() == b.str(), "strings, ints, unsigned and chars format identically");
+
+  // The topology JSON uses fixed-precision floats; compare against the real
+  // iostream formatting over the whole plausible range and the rounding edges.
+  const float samples[] = {0.0f, 0.05f, 0.15f, 0.25f, 0.35f, 1.005f, 5.0f, 21.0f, 21.45f, 21.5f, 21.55f,
+                           22.05f, 35.0f, 90.0f, -5.5f, -0.04f, 99.99f, 1234.5678f};
+  bool same = true;
+  for (float v : samples) {
+    for (int p = 1; p <= 2; p++) {
+      std::ostringstream o;
+      o << std::fixed << std::setprecision(p) << v;
+      StrBuf s;
+      s << Fixed{v, p};
+      if (o.str() != s.str()) {
+        std::printf("  mismatch v=%.6f p=%d: iostream '%s' vs StrBuf '%s'\n", v, p, o.str().c_str(), s.str().c_str());
+        same = false;
+      }
+    }
+  }
+  CHECK(same, "Fixed{v, n} matches fixed/setprecision for the sample set");
+  std::srand(12345);
+  bool fuzz = true;
+  for (int i = 0; i < 20000 && fuzz; i++) {
+    float v = (float) (std::rand() % 20000 - 2000) / 100.0f;
+    int p = 1 + std::rand() % 2;
+    std::ostringstream o;
+    o << std::fixed << std::setprecision(p) << v;
+    StrBuf s;
+    s << Fixed{v, p};
+    fuzz = (o.str() == s.str());
+  }
+  CHECK(fuzz, "Fixed matches iostream for 20000 random temperatures");
+}
+
+
 int main() {
   std::printf("=== Wavin zone logic tests ===\n");
   test_parse_channel_csv();
   test_mask_to_csv();
   test_offset_setpoint();
   test_should_write_setpoint();
+  test_compact_roundtrip();
+  test_compact_edge_cases();
+  test_strbuf();
 
   std::printf("==============================\n");
   if (g_failures == 0) {

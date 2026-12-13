@@ -6,6 +6,7 @@
 #include "esphome/components/button/button.h"
 #include "esphome/core/component.h"
 #include "esphome/core/preferences.h"
+#include "wavin_zone_logic.h"
 
 #include <vector>
 #include <map>
@@ -42,32 +43,8 @@ class WavinZoneEnableSwitch;
 // re-mapping a room needs no YAML edit and no recompile.
 // ---------------------------------------------------------------------------
 
-// Fixed pool size. Entities are compile-time in ESPHome, so the pool is compiled once and
-// individual slots are populated at runtime from Home Assistant.
-static constexpr uint8_t WAVIN_MAX_ZONES = 16;
-static constexpr uint8_t WAVIN_ZONE_NAME_LEN = 24;
-
-// Persisted-to-NVS zone configuration. POD only, no pointers/std::string, so it can be
-// written as a flat blob. Fast-changing runtime state deliberately lives in ZoneRuntime
-// instead, so it never triggers a flash write.
-struct ZoneConfigPod {
-  uint16_t channel_mask;             // bit0 = channel 1 ... bit15 = channel 16
-  float target_c;
-  uint8_t enabled;
-  char name[WAVIN_ZONE_NAME_LEN];
-} __attribute__((packed));
-
-struct ZonesBlob {
-  uint32_t magic;
-  uint16_t version;
-  uint16_t reserved;
-  ZoneConfigPod zones[WAVIN_MAX_ZONES];
-} __attribute__((packed));
-
-static constexpr uint32_t WAVIN_ZONES_MAGIC = 0x5A4E5731;  // "ZNW1"
-// Bumped whenever ZonesBlob changes shape. A mismatch reinitialises the blob,
-// so saved targets fall back to their defaults once rather than being misread.
-static constexpr uint16_t WAVIN_ZONES_VERSION = 2;
+// Zone pool constants, the persisted blob layouts and the string builder live in
+// wavin_zone_logic.h so they can be unit-tested on a host compiler.
 
 // Volatile per-zone state. Never persisted.
 //
@@ -416,6 +393,7 @@ class WavinAHC9000 : public PollingComponent, public uart::UARTDevice {
   ZoneRuntime zone_rt_[WAVIN_MAX_ZONES]{};
   ESPPreferenceObject zones_pref_;
   bool zones_pruned_{false};
+  bool zones_save_warned_{false};  // log a failed preference save once, not on every change
 
   // What we last wrote, per channel (index 1..16). A channel belongs to at
   // most one zone, so one flat array is enough and every channel in a joined
