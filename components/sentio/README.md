@@ -135,5 +135,7 @@ packages:
       #- components/sentio/configs/channel_14.yaml
       #- components/sentio/configs/channel_15.yaml
       #- components/sentio/configs/channel_16.yaml
+      #- components/sentio/configs/itc1.yaml # Optional: ITC1 (zone 0) supply/return temperatures, mixing valve and pump, if the CCU controls a mixing circuit
+      #- components/sentio/configs/itc2.yaml # Optional: the same for ITC2 (untested)
 
 ```
