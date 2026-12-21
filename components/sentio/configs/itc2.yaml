@@ -1,0 +1,121 @@
+#########################
+####      ITC2       ####
+#########################
+# Optional: the Sentio's second integrated temperature controller, ITC2: the supply (inlet) and return probes of
+# the heating circuit it controls, its mixing valve (servo) and its circulation pump.
+# UNTESTED: the manual says "SENTIO ITC2 - Same as ITC1" (074xx), so this mirrors itc1.yaml (tested) at 74xx;
+# no installation with a second ITC was available to test on.
+# Sentio Modbus manual (Sentio_ModbusManual_EN_20240809), "SENTIO ITC2" (074xx, same as ITC1), all input registers:
+#   07401 State                       1 idle, 2 heating, 3 cooling, 4 blocked heating, 5 blocked cooling
+#   07404 Pump - State                1 idle, 2 on
+#   07405 Measured inlet temperature  val_d2_fp100
+#   07406 Desired inlet temperature   val_d2_fp100 (the value the ITC regulator wants to meet)
+#   07407 Measured return temperature val_d2_fp100
+#   07409 Servo position request [%]  val_d2_fp100
+# val_d2_fp100 is x 100, signed; 327.67 (0x7FFF) is the manual's invalid value, e.g. a missing probe.
+sensor:
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    name: "ITC2 fremløbstemperatur"
+    id: itc2_supply_temperature
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    device_class: temperature
+    state_class: measurement
+    register_type: read
+    address: 7405
+    value_type: S_WORD
+    filters:
+      - filter_out: 32767
+      - multiply: 0.01
+
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    name: "ITC2 ønsket fremløbstemperatur"
+    id: itc2_supply_temperature_desired
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    device_class: temperature
+    state_class: measurement
+    register_type: read
+    address: 7406
+    value_type: S_WORD
+    filters:
+      - filter_out: 32767
+      - multiply: 0.01
+
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    name: "ITC2 returtemperatur"
+    id: itc2_return_temperature
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    device_class: temperature
+    state_class: measurement
+    register_type: read
+    address: 7407
+    value_type: S_WORD
+    filters:
+      - filter_out: 32767
+      - multiply: 0.01
+
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    name: "ITC2 shuntventil"
+    id: itc2_servo_position
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    state_class: measurement
+    register_type: read
+    address: 7409
+    value_type: S_WORD
+    filters:
+      - filter_out: 32767
+      - multiply: 0.01
+
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    id: itc2_state_raw
+    internal: true
+    register_type: read
+    address: 7401
+    value_type: U_WORD
+
+  # Supply minus return: the circuit's temperature drop
+  - platform: template
+    name: "ITC2 temperaturforskel"
+    id: itc2_delta_t
+    unit_of_measurement: K
+    accuracy_decimals: 1
+    state_class: measurement
+    update_interval: 10s
+    lambda: |-
+      if (isnan(id(itc2_supply_temperature).state) || isnan(id(itc2_return_temperature).state)) return NAN;
+      return id(itc2_supply_temperature).state - id(itc2_return_temperature).state;
+
+binary_sensor:
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    name: "ITC2 cirkulationspumpe"
+    id: itc2_pump
+    device_class: running
+    register_type: read
+    address: 7404
+    bitmask: 0x2
+
+text_sensor:
+  - platform: template
+    name: "ITC2 status"
+    id: itc2_state
+    entity_category: diagnostic
+    update_interval: 10s
+    lambda: |-
+      if (isnan(id(itc2_state_raw).state)) return {};
+      switch ((int) id(itc2_state_raw).state) {
+        case 1: return {"Inaktiv"};
+        case 2: return {"Opvarmning"};
+        case 3: return {"Køling"};
+        case 4: return {"Blokeret opvarmning"};
+        case 5: return {"Blokeret køling"};
+        default: return {"Ukendt"};
+      }

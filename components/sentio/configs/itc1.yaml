@@ -1,0 +1,120 @@
+#########################
+####      ITC1       ####
+#########################
+# Optional: the Sentio's first integrated temperature controller, ITC1 (zone 0 on the CCU): the supply (inlet)
+# and return probes of the heating circuit it controls, its mixing valve (servo) and its circulation pump. Only on
+# installations where the CCU drives a mixing circuit with its own probes.
+# Sentio Modbus manual (Sentio_ModbusManual_EN_20240809), "SENTIO ITC1" (073xx), all input registers:
+#   07301 State                       1 idle, 2 heating, 3 cooling, 4 blocked heating, 5 blocked cooling
+#   07304 Pump - State                1 idle, 2 on
+#   07305 Measured inlet temperature  val_d2_fp100
+#   07306 Desired inlet temperature   val_d2_fp100 (the value the ITC regulator wants to meet)
+#   07307 Measured return temperature val_d2_fp100
+#   07309 Servo position request [%]  val_d2_fp100
+# val_d2_fp100 is x 100, signed; 327.67 (0x7FFF) is the manual's invalid value, e.g. a missing probe.
+sensor:
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    name: "ITC1 fremløbstemperatur"
+    id: itc1_supply_temperature
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    device_class: temperature
+    state_class: measurement
+    register_type: read
+    address: 7305
+    value_type: S_WORD
+    filters:
+      - filter_out: 32767
+      - multiply: 0.01
+
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    name: "ITC1 ønsket fremløbstemperatur"
+    id: itc1_supply_temperature_desired
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    device_class: temperature
+    state_class: measurement
+    register_type: read
+    address: 7306
+    value_type: S_WORD
+    filters:
+      - filter_out: 32767
+      - multiply: 0.01
+
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    name: "ITC1 returtemperatur"
+    id: itc1_return_temperature
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    device_class: temperature
+    state_class: measurement
+    register_type: read
+    address: 7307
+    value_type: S_WORD
+    filters:
+      - filter_out: 32767
+      - multiply: 0.01
+
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    name: "ITC1 shuntventil"
+    id: itc1_servo_position
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    state_class: measurement
+    register_type: read
+    address: 7309
+    value_type: S_WORD
+    filters:
+      - filter_out: 32767
+      - multiply: 0.01
+
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    id: itc1_state_raw
+    internal: true
+    register_type: read
+    address: 7301
+    value_type: U_WORD
+
+  # Supply minus return: the circuit's temperature drop
+  - platform: template
+    name: "ITC1 temperaturforskel"
+    id: itc1_delta_t
+    unit_of_measurement: K
+    accuracy_decimals: 1
+    state_class: measurement
+    update_interval: 10s
+    lambda: |-
+      if (isnan(id(itc1_supply_temperature).state) || isnan(id(itc1_return_temperature).state)) return NAN;
+      return id(itc1_supply_temperature).state - id(itc1_return_temperature).state;
+
+binary_sensor:
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    name: "ITC1 cirkulationspumpe"
+    id: itc1_pump
+    device_class: running
+    register_type: read
+    address: 7304
+    bitmask: 0x2
+
+text_sensor:
+  - platform: template
+    name: "ITC1 status"
+    id: itc1_state
+    entity_category: diagnostic
+    update_interval: 10s
+    lambda: |-
+      if (isnan(id(itc1_state_raw).state)) return {};
+      switch ((int) id(itc1_state_raw).state) {
+        case 1: return {"Inaktiv"};
+        case 2: return {"Opvarmning"};
+        case 3: return {"Køling"};
+        case 4: return {"Blokeret opvarmning"};
+        case 5: return {"Blokeret køling"};
+        default: return {"Ukendt"};
+      }
