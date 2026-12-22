@@ -147,7 +147,7 @@ button:
 | `tx_enable_pin` | none | Legacy driver-enable pin |
 | `module` | `default` | Set to `ustepper` for uStepper RS485 hardware |
 | `auto_zones` | `true` | Automatic zone mode and HA integration |
-| `auto_zone_scan_interval` | `30s` | How often AHC zones are checked |
+| `auto_zone_scan_interval` | `30s` | How often AHC zones are checked. A changed layout is applied once two scans in a row agree; rebuilding zones never writes setpoints |
 | `allow_mode_writes` | `true` | Allow Home Assistant to change heat/off |
 | `keep_standby_alive` | `false` | Periodically reassert OFF |
 | `sensor_timeout` | `30min` | External sensor timeout |
