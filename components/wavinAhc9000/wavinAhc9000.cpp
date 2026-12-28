@@ -56,15 +56,20 @@ void WavinAhc9000::send_read_(uint8_t function_code, uint16_t arg1, uint16_t arg
   this->send_pdu(std::span<const uint8_t>(pdu, sizeof(pdu)));
 }
 
-void WavinAhc9000::on_modbus_data(const std::vector<uint8_t> &data) {
+void WavinAhc9000::on_custom_response(std::span<const uint8_t> request_pdu, std::span<const uint8_t> response_pdu,
+                                      modbus::ResponseStatus status) {
   this->waiting_ = false;
-  // The modbus core already stripped the address and the function code, so `data`
-  // is [byte_count][payload...]. Skip the byte-count byte to reach the payload.
-  if (data.size() < 2) {
+  if (!modbus::succeeded(status)) {
+    ESP_LOGW(TAG, "Modbus exception response on channel %d, state %d", channel_ + 1, state_);
+    return;
+  }
+  // Wavin uses custom function codes (0x43/0x44), so responses arrive here as a raw PDU:
+  // [function_code][byte_count][payload...]. Skip the first two bytes to reach the payload.
+  if (response_pdu.size() < 3) {
     ESP_LOGW(TAG, "Invalid modbus response - too short");
     return;
   }
-  std::vector<uint8_t> payload(data.begin() + 1, data.end());
+  std::vector<uint8_t> payload(response_pdu.begin() + 2, response_pdu.end());
 
   float temperature;
   switch (state_) {
@@ -138,7 +143,7 @@ void WavinAhc9000::handle_mode_data_(const std::vector<uint8_t> &data) {
 }
 
 void WavinAhc9000::loop() {
-  // One transaction in flight at a time; on_modbus_data()/on_modbus_no_response() clear this.
+  // One transaction in flight at a time; on_custom_response()/on_modbus_no_response() clear this.
   if (this->waiting_)
     return;
 
