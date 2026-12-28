@@ -23,7 +23,7 @@ dedicated guide:
 
 For SPH 3-6 kW and SPH TL3:
 
-- Growatt `485-1` or `485-2`: pin 1 = B, pin 2 = GND, pin 5 = A
+- Growatt `485-1` or `485-2`: pin 1 = B, pin 2 = GND, pin 5 = A (some SPH units use pin 4 = B; if there is no communication, try pin 4 instead of pin 1)
 - Set the inverter RS485 setting to **VPP**
 - Use USB-C power for the module
 - 9600 baud, 8 data bits, no parity, 1 stop bit, address 1
