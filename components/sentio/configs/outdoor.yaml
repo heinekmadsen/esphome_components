@@ -1,0 +1,39 @@
+#########################
+#### OUTDOOR SENSOR  ####
+#########################
+# Optional: the outdoor temperature from a Sentio outdoor sensor (wired ET-210 or wireless ET-250).
+# Sentio Modbus manual (firmware TM60006.0 or higher), "Outdoor zones", Outdoor 1 (033xx):
+#   03301 Air Temp           - used in H/C mode switching, H/C blocking
+#   03302 Air Temp Filtered  - used in heat curve calculations, frost protection
+# Both are input registers, val_d2_fp100 (°C x 100, signed: outdoor temperatures go below zero).
+# 327.67 (0x7FFF) is the manual's invalid value, e.g. no outdoor sensor.
+sensor:
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    name: "Udendørs temperatur"
+    id: outdoor_temperature
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    device_class: temperature
+    state_class: measurement
+    register_type: read
+    address: 3301
+    value_type: S_WORD
+    filters:
+      - filter_out: 32767
+      - multiply: 0.01
+
+  - platform: modbus_controller
+    modbus_controller_id: sentio_modbus_controller
+    name: "Udendørs temperatur filtreret"
+    id: outdoor_temperature_filtered
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    device_class: temperature
+    state_class: measurement
+    register_type: read
+    address: 3302
+    value_type: S_WORD
+    filters:
+      - filter_out: 32767
+      - multiply: 0.01

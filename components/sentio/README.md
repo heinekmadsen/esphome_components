@@ -135,5 +135,6 @@ packages:
       #- components/sentio/configs/channel_14.yaml
       #- components/sentio/configs/channel_15.yaml
       #- components/sentio/configs/channel_16.yaml
+      #- components/sentio/configs/outdoor.yaml # Optional: outdoor temperature, if a Sentio outdoor sensor (ET-210/ET-250) is installed
 
 ```
