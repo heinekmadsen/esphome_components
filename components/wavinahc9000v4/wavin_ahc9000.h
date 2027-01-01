@@ -441,6 +441,7 @@ class WavinAHC9000 : public PollingComponent, public uart::UARTDevice {
   bool auto_zone_seen_valid_{false};
   uint64_t auto_zone_fingerprint_{0};
   uint32_t auto_zone_target_guard_until_[WAVIN_MAX_ZONES + 1]{};
+  float auto_zone_seen_setpoint_[17]{};
   bool sync_all_zones_{false};
 };
 

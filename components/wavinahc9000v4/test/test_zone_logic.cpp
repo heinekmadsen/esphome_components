@@ -87,6 +87,49 @@ static void test_offset_setpoint() {
   CHECK(std::fabs(a - b) < 1e-4f, "same 1C gap gives same correction regardless of offset");
 }
 
+// A joined room on channels 1 and 10.
+struct JoinedRoom {
+  float now[17], seen[17]{};
+  float target;
+  JoinedRoom(float saved, float ch1, float ch10) : target(saved) {
+    for (float &s : now) s = NAN;
+    now[1] = ch1;
+    now[10] = ch10;
+  }
+  float follow() { return target = follow_setpoint((1u << 0) | (1u << 9), now, seen, target); }
+};
+
+static void test_follow_setpoint() {
+  std::printf("follow_setpoint\n");
+  JoinedRoom r(21.0f, 21.0f, 21.0f);
+  r.follow();
+  r.now[10] = 25.0f;
+  CHECK(r.follow() == 25.0f && r.follow() == 25.0f, "a change on the higher channel is followed and stays");
+  r.now[1] = 19.0f;
+  CHECK(r.follow() == 19.0f && r.follow() == 19.0f, "so is a change on the lowest channel");
+  r.now[2] = 30.0f;
+  r.follow();
+  r.now[2] = 31.0f;
+  CHECK(r.follow() == 19.0f, "another zone's channel is ignored");
+
+  CHECK(JoinedRoom(25.0f, 21.0f, 25.0f).follow() == 25.0f, "a restart keeps a target from the higher channel");
+  CHECK(JoinedRoom(21.0f, 22.0f, 18.0f).follow() == 22.0f, "changed while the board was off: the lowest channel decides");
+  JoinedRoom reading(21.0f, NAN, 18.0f);
+  CHECK(reading.follow() == 21.0f, "nothing is decided until every channel is read");
+  reading.now[1] = 22.0f;
+  CHECK(reading.follow() == 22.0f, "and then the lowest channel decides");
+
+  JoinedRoom unreadable(21.0f, 21.0f, NAN);
+  unreadable.follow();
+  unreadable.now[1] = 24.0f;
+  CHECK(unreadable.follow() == 24.0f, "a channel that can't be read doesn't hold up the others");
+
+  JoinedRoom failed(21.0f, 21.0f, 21.0f);
+  failed.follow();
+  failed.target = failed.seen[1] = failed.seen[10] = 23.0f;  // set from Home Assistant, but not stored
+  CHECK(failed.follow() == 21.0f, "a target the controller did not take is not shown");
+}
+
 static void test_should_write_setpoint() {
   std::printf("should_write_setpoint\n");
   const float deadband = 0.3f;
@@ -124,6 +167,7 @@ int main() {
   test_parse_channel_csv();
   test_mask_to_csv();
   test_offset_setpoint();
+  test_follow_setpoint();
   test_should_write_setpoint();
 
   std::printf("==============================\n");
