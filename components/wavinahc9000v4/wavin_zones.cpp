@@ -412,7 +412,7 @@ void WavinAHC9000::zones_tick_() {
 
 void WavinAHC9000::auto_zone_sync_target_(uint8_t zone) {
   if (!zone_index_ok(zone)) return;
-  if (millis() < this->auto_zone_target_guard_until_[zone]) return;
+  if (time_left(this->auto_zone_target_guard_until_[zone], millis(), 3000) != 0) return;
   const auto &cfg = this->zones_.zones[zone - 1];
   for (uint8_t ch = 1; ch <= 16; ch++) {
     if (!(cfg.channel_mask & (uint16_t) (1u << (ch - 1)))) continue;

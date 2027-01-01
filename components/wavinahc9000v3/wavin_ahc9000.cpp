@@ -1,4 +1,5 @@
 #include "wavin_ahc9000.h"
+#include "wavin_zone_logic.h"
 #include "esphome/core/log.h"
 #include "esphome/components/sensor/sensor.h"
 #include <vector>
@@ -124,8 +125,9 @@ void WavinAHC9000::update() {
   std::vector<uint8_t> keepalive_reassert;
   keepalive_reassert.reserve(4);
   // If polling is temporarily suspended (after a write), skip until window expires
-  if (this->suspend_polling_until_ != 0 && millis() < this->suspend_polling_until_) {
-    ESP_LOGV(TAG, "Polling suspended for %u ms more", (unsigned) (this->suspend_polling_until_ - millis()));
+  const uint32_t left = time_left(this->suspend_polling_until_, millis(), 100);
+  if (left != 0) {
+    ESP_LOGV(TAG, "Polling suspended for %u ms more", (unsigned) left);
     return;
   }
 
