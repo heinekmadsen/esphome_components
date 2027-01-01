@@ -1,5 +1,6 @@
 #pragma once
 
+#include "wavin_zone_logic.h"
 #include "esphome/components/climate/climate.h"
 #include "esphome/components/uart/uart.h"
 #include "esphome/components/switch/switch.h"
@@ -69,6 +70,8 @@ static constexpr uint32_t WAVIN_ZONES_MAGIC = 0x5A4E5731;  // "ZNW1"
 // so saved targets fall back to their defaults once rather than being misread.
 static constexpr uint16_t WAVIN_ZONES_VERSION = 2;
 
+static constexpr uint32_t WAVIN_COOLING_MAGIC = 0x4C4F4F43;  // "COOL"
+
 // Volatile per-zone state. Never persisted.
 //
 // Note that what has actually been written is tracked per *channel*, not per
@@ -134,6 +137,17 @@ class WavinAHC9000 : public PollingComponent, public uart::UARTDevice {
   void add_channel_floor_max_temperature_sensor(uint8_t ch, sensor::Sensor *s);
   void add_channel_child_lock_switch(uint8_t ch, switch_::Switch *s) { this->child_lock_switches_[ch] = s; }
   void add_active_channel(uint8_t ch);
+
+  // --- Cooling -----------------------------------------------------------
+  void set_cooling_switch(switch_::Switch *s) { this->cooling_switch_ = s; }
+  void set_cooling_min_setpoint(float c) { this->cooling_min_setpoint_c_ = c; }
+  void set_cooling(bool on);
+  bool cooling_configured() const { return this->cooling_switch_ != nullptr; }
+  bool is_cooling() const { return this->cooling_.phase == CoolingPhase::COOLING; }
+  // The mode of a channel that is not off.
+  climate::ClimateMode active_mode() const {
+    return this->is_cooling() ? climate::CLIMATE_MODE_COOL : climate::CLIMATE_MODE_HEAT;
+  }
 
   // Send commands
   void write_channel_setpoint(uint8_t channel, float celsius);
@@ -255,6 +269,21 @@ class WavinAHC9000 : public PollingComponent, public uart::UARTDevice {
   float raw_to_c(float raw) const { return raw / this->temp_divisor_; }
   uint16_t c_to_raw(float c) const { return static_cast<uint16_t>(c * this->temp_divisor_ + 0.5f); }
 
+  void cooling_load_();
+  bool cooling_save_();
+  void cooling_tick_();
+  float cooling_target_(uint8_t channel) const;
+
+  CoolingState cooling_{};
+  ESPPreferenceObject cooling_pref_;
+  switch_::Switch *cooling_switch_{nullptr};
+  float cooling_min_setpoint_c_{10.0f};
+  uint16_t polarity_{0};          // last polarity read, meaningful while not IDLE
+  bool polarity_valid_{false};
+  bool cooling_due_{false};
+  uint32_t cooling_checked_ms_{0};
+  static constexpr uint32_t COOLING_CHECK_MS = 60000;
+
   // Simple cache per channel
   struct ChannelState {
     float current_temp_c{NAN};
@@ -268,6 +297,7 @@ class WavinAHC9000 : public PollingComponent, public uart::UARTDevice {
     uint8_t battery_pct{255}; // 0..100; 255=unknown
     uint16_t primary_index{0};
     bool all_tp_lost{false};
+    bool config_read{false};  // until then `mode` is a guess
     bool has_floor_sensor{false};
     bool floor_enabled{false};
     bool child_lock{false};
@@ -359,6 +389,8 @@ class WavinAHC9000 : public PollingComponent, public uart::UARTDevice {
   static constexpr uint8_t FC_WRITE_MASKED = 0x45;
 
   // Categories & indices (from dkjonas repo)
+  static constexpr uint8_t CAT_MAIN = 0x00;
+  static constexpr uint8_t MAIN_ACTUATOR_POLARITY = 0x1E;  // one bit per channel: 0 = NC, 1 = NO
   static constexpr uint8_t CAT_CHANNELS = 0x03;
   static constexpr uint8_t CAT_ELEMENTS = 0x01;
   static constexpr uint8_t CAT_PACKED = 0x02;
@@ -481,6 +513,18 @@ class WavinChildLockSwitch : public switch_::Switch {
   }
   WavinAHC9000 *parent_{nullptr};
   uint8_t channel_{0};
+};
+
+class WavinCoolingSwitch : public switch_::Switch {
+ public:
+  void set_parent(WavinAHC9000 *p) { this->parent_ = p; }
+
+ protected:
+  void write_state(bool state) override {
+    this->parent_->set_cooling(state);
+    this->publish_state(state);
+  }
+  WavinAHC9000 *parent_{nullptr};
 };
 
 class WavinYamlDumpButton : public button::Button {
