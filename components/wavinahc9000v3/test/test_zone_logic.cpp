@@ -119,12 +119,178 @@ static void test_should_write_setpoint() {
   std::printf("    (1 h of 10 s polling produced %d setpoint writes)\n", writes);
 }
 
+// A controller with real valves, and a flash chip that can fail.
+struct Rig {
+  uint16_t original;       // the polarity it was installed with: 0 = NC, 1 = NO
+  uint16_t reg;
+  uint16_t colder{0};      // rooms colder than their setpoint
+  CoolingState ram{};
+  CoolingState flash{};
+  int reads{-1};           // how many more reads are answered, -1: all
+  int writes{0};
+  bool stores{true};
+  bool saves{true};
+
+  explicit Rig(uint16_t polarity) : original(polarity), reg(polarity) {}
+
+  // The register inverts the output, and a normally open valve closes when driven.
+  bool water_flows(uint8_t ch) const {
+    const uint16_t driven = colder ^ reg;
+    return ((driven ^ original) >> (ch - 1)) & 1;
+  }
+  CoolingResult step(uint16_t known, uint16_t in_use) {
+    uint16_t current = 0;
+    return cooling_step(
+        ram, known, in_use, current,
+        [this](uint16_t &value) {
+          if (reads == 0) return false;
+          if (reads > 0) reads--;
+          value = reg;
+          return true;
+        },
+        [this](uint16_t value) {
+          writes++;
+          if (stores) reg = value;
+        },
+        [this]() {
+          if (saves) flash = ram;
+          return saves;
+        });
+  }
+  void turn(bool on) {
+    ram.phase = on ? CoolingPhase::COOLING : CoolingPhase::RESTORING;
+    if (saves) flash = ram;
+  }
+  void reboot() { ram = flash; }
+};
+
+static const uint16_t ALL = 0xFFFF;
+static const uint16_t POLARITIES[] = {0x0000, 0xFFFF, 0x0105};  // NC, NO, mixed
+
+static void test_cooling_channels() {
+  std::printf("cooling_channels\n");
+  CoolingChannels c;
+  c.add(1, true, true, false, 23.0f, 10.0f);
+  c.add(2, true, true, false, 10.0f, 10.0f);   // closed
+  c.add(3, true, true, true, 23.0f, 10.0f);    // off
+  c.add(4, true, false, false, 23.0f, 10.0f);  // thermostat lost
+  c.add(5, true, true, false, NAN, 10.0f);     // setpoint not read yet
+  c.add(6, false, false, false, NAN, 10.0f);   // nothing read yet
+  c.add(16, true, true, false, 10.5f, 10.0f);
+  CHECK(c.in_use == 0x8001, "only open rooms with a thermostat are reversed");
+  CHECK(c.known == (uint16_t) ~0x0030, "a channel that isn't read yet is not decided");
+}
+
+static void test_water_flows_when_it_should() {
+  std::printf("water flows when it should\n");
+  for (uint16_t polarity : POLARITIES) {
+    Rig r(polarity);
+    r.colder = 0x0005;  // channels 1 and 3 are cold, 2 and 9 are warm
+    const uint16_t in_use = 0x0003;  // 3 and 9 are closed rooms
+
+    CHECK(r.water_flows(1) && !r.water_flows(2), "heating: cold rooms only");
+    r.turn(true);
+    CHECK(r.step(ALL, in_use) == CoolingResult::WRITTEN, "cooling is written");
+    CHECK(!r.water_flows(1) && r.water_flows(2), "cooling: warm rooms only");
+    CHECK(!r.water_flows(9), "a closed room stays closed, however warm");
+    for (uint8_t ch = 1; ch <= 2; ch++)
+      CHECK(valve_open((r.colder >> (ch - 1)) & 1, true) == r.water_flows(ch), "the climates show the same");
+    r.turn(false);
+    r.step(ALL, 0);
+    CHECK(r.reg == polarity && r.water_flows(1) && !r.water_flows(2), "heating again, as installed");
+  }
+}
+
+static void test_cooling_failures() {
+  std::printf("cooling failures\n");
+  Rig unsaved(0x0100);
+  unsaved.turn(true);
+  unsaved.saves = false;
+  CHECK(unsaved.step(ALL, 0x0001) == CoolingResult::NOT_SAVED && unsaved.writes == 0,
+        "nothing is reversed unless the original is saved");
+
+  Rig silent(0x0000);
+  silent.turn(true);
+  silent.reads = 0;
+  CHECK(silent.step(ALL, 0x0001) == CoolingResult::NOT_READ && silent.writes == 0, "a silent bus gets no write");
+
+  Rig stubborn(0x0000);
+  stubborn.turn(true);
+  stubborn.stores = false;
+  CHECK(stubborn.step(ALL, 0x0001) == CoolingResult::NOT_CONFIRMED, "a write that isn't stored is noticed");
+
+  Rig idle(0x0000);
+  idle.turn(true);
+  for (int i = 0; i < 1440; i++) idle.step(ALL, 0x0001);
+  CHECK(idle.writes == 1, "a day of cooling is one write");
+
+  Rig booting(0x0000);
+  booting.turn(true);
+  booting.step(ALL, 0x0031);
+  booting.reboot();
+  booting.step((uint16_t) ~0x0031, 0);
+  CHECK(booting.reg == 0x0031, "after a reboot, channels that aren't read yet keep cooling");
+  booting.step(ALL, 0x0030);
+  CHECK(booting.reg == 0x0030, "and are decided once they are");
+
+  Rig shared(0x0000);
+  shared.turn(true);
+  shared.step(ALL, 0x0003);
+  shared.reg ^= 0x8000;  // changed by something else
+  shared.turn(false);
+  shared.step(ALL, 0);
+  CHECK(shared.reg == 0x8000, "only the channels it reversed are put back");
+}
+
+// Reboots, controller power cuts, lost answers and failed saves in any order:
+// the original polarity must always come back.
+static void test_cooling_always_comes_back() {
+  std::printf("cooling always comes back\n");
+  uint32_t seed = 1;
+  auto random = [&seed](uint32_t n) { return (seed = seed * 1103515245u + 12345u) / 65536u % n; };
+  int lost = 0, unsafe = 0, never_cooled = 0;
+  for (int run = 0; run < 3000; run++) {
+    Rig r(POLARITIES[run % 3]);
+    bool cooled = false;
+    for (int i = 0; i < 30; i++) {
+      r.saves = random(5) != 0;
+      r.stores = random(5) != 0;
+      r.reads = random(4) ? -1 : (int) random(2);
+      switch (random(6)) {
+        case 0: r.turn(random(3) != 0); break;
+        case 1: r.reboot(); break;
+        case 2: r.reg = r.original; break;  // the controller lost its setting
+        default:
+          if (r.ram.phase != CoolingPhase::IDLE) r.step((uint16_t) random(65536), (uint16_t) random(65536));
+      }
+      cooled |= r.reg != r.original;
+      // Whatever happens next, a reboot must still know how to undo this.
+      const uint16_t changed = r.reg ^ r.original;
+      if (changed && (!r.flash.baseline_valid || r.flash.baseline != r.original || (changed & ~r.flash.owned))) unsafe++;
+    }
+    r.saves = r.stores = true;
+    r.reads = -1;
+    r.reboot();
+    r.turn(false);
+    r.step(ALL, 0);
+    if (r.reg != r.original || r.ram.phase != CoolingPhase::IDLE) lost++;
+    if (!cooled) never_cooled++;
+  }
+  CHECK(unsafe == 0, "the flash can undo every change at any moment");
+  CHECK(lost == 0, "the original polarity comes back");
+  CHECK(never_cooled < 300, "the runs really reversed something");
+}
+
 int main() {
   std::printf("=== Wavin zone logic tests ===\n");
   test_parse_channel_csv();
   test_mask_to_csv();
   test_offset_setpoint();
   test_should_write_setpoint();
+  test_cooling_channels();
+  test_water_flows_when_it_should();
+  test_cooling_failures();
+  test_cooling_always_comes_back();
 
   std::printf("==============================\n");
   if (g_failures == 0) {
