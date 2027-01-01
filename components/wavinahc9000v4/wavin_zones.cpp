@@ -837,6 +837,10 @@ void WavinAHC9000::auto_zone_reconcile_() {
   uint64_t fingerprint = 1469598103934665603ULL;
   bool any_read = false;
   bool all_ok = true;
+  // Held back until the layout is accepted, so a bad read cannot point a
+  // channel at the wrong thermostat in the meantime.
+  uint8_t scan_primary[17]{};
+  bool scan_lost[17]{};
 
   for (uint8_t ch = 1; ch <= 16; ch++) {
     std::vector<uint16_t> regs;
@@ -849,9 +853,8 @@ void WavinAHC9000::auto_zone_reconcile_() {
     const uint16_t raw = regs[0];
     const uint8_t primary = (uint8_t) (raw & CH_PRIMARY_ELEMENT_ELEMENT_MASK);
     const bool lost = (raw & CH_PRIMARY_ELEMENT_ALL_TP_LOST_MASK) != 0;
-    auto &st = this->channels_[ch];
-    st.primary_index = primary;
-    st.all_tp_lost = lost;
+    scan_primary[ch] = primary;
+    scan_lost[ch] = lost;
     fingerprints_mix_(fingerprint, ch, primary);
     if (primary > 0 && primary <= WAVIN_MAX_ZONES) {
       groups[primary].push_back(ch);
@@ -863,14 +866,45 @@ void WavinAHC9000::auto_zone_reconcile_() {
              any_read ? "yes" : "no", all_ok ? "yes" : "no");
     return;
   }
-  if (this->auto_zone_seen_valid_ && fingerprint == this->auto_zone_fingerprint_) {
-    return;
-  }
-  this->auto_zone_seen_valid_ = true;
-  this->auto_zone_fingerprint_ = fingerprint;
 
-  // Rebuild the automatic zone layout. Targets are preserved per primary
-  // element so a channel re-grouping does not reset the user's setpoint.
+  uint16_t current[WAVIN_MAX_ZONES]{};
+  uint16_t scanned[WAVIN_MAX_ZONES]{};
+  bool have_current = false;
+  for (uint8_t z = 1; z <= WAVIN_MAX_ZONES; z++) {
+    current[z - 1] = this->zones_.zones[z - 1].channel_mask;
+    if (current[z - 1] != 0) have_current = true;
+  }
+  for (auto &kv : groups)
+    for (uint8_t ch : kv.second) scanned[kv.first - 1] |= (uint16_t) (1u << (ch - 1));
+
+  auto commit_scan = [&]() {
+    for (uint8_t ch = 1; ch <= 16; ch++) {
+      auto &st = this->channels_[ch];
+      st.primary_index = scan_primary[ch];
+      st.all_tp_lost = scan_lost[ch];
+    }
+  };
+
+  switch (this->auto_zone_gate_.check(layout_matches(current, scanned, WAVIN_MAX_ZONES), have_current, fingerprint)) {
+    case LayoutChangeGate::UNCHANGED:
+      commit_scan();
+      return;
+    case LayoutChangeGate::DISCARDED:
+      ESP_LOGW(TAG, "auto zones: layout change was not seen again - ignored as a bad read");
+      return;
+    case LayoutChangeGate::WAIT_FOR_CONFIRMATION:
+      ESP_LOGW(TAG, "auto zones: layout differs from the current zones; confirming on the next scan");
+      return;
+    case LayoutChangeGate::APPLY:
+      commit_scan();
+      break;
+  }
+  ESP_LOGI(TAG, "auto zones: applying %s layout", have_current ? "a changed" : "the initial");
+
+  // Rebuild the automatic zone layout. This only changes bookkeeping: it never
+  // writes a setpoint. Automatic zones follow the controller, so each zone
+  // takes its target from the controller's own setpoint, falling back to what
+  // the zone showed before while its channel is still unread.
   float old_targets[WAVIN_MAX_ZONES + 1];
   for (uint8_t z = 1; z <= WAVIN_MAX_ZONES; z++) old_targets[z] = this->zones_.zones[z - 1].target_c;
 
@@ -893,10 +927,12 @@ void WavinAHC9000::auto_zone_reconcile_() {
       ESP_LOGW(TAG, "auto zones: failed to configure element %u (%s)", primary, csv.c_str());
       continue;
     }
-    const float target = old_targets[primary];
-    if (!std::isnan(target) && target >= this->min_setpoint_c_ && target <= this->max_setpoint_c_) {
-      this->zone_set_target(primary, target);
-    }
+    // channels is sorted, so this is the channel auto_zone_sync_target_() follows.
+    const float target = rebuild_target(this->get_channel_setpoint(channels.front()), old_targets[primary],
+                                        this->min_setpoint_c_, this->max_setpoint_c_, 21.0f);
+    this->zones_.zones[primary - 1].target_c = target;
+    this->zones_save_();
+    this->zone_publish_(primary);
   }
 
   this->publish_topology_();

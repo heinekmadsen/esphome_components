@@ -179,7 +179,7 @@ void WavinAHC9000::update() {
       }
     }
     if (this->read_registers(CAT_PACKED, ch_page, PACKED_MANUAL_TEMPERATURE, 1, regs) && regs.size() >= 1) {
-      st.setpoint_c = this->raw_to_c(regs[0]);
+      this->accept_setpoint_(ch, regs[0]);
     }
     // Read floor min/max (read-only) during urgent refresh in one combined request (reduces bus load)
     if (this->read_registers(CAT_PACKED, ch_page, PACKED_FLOOR_MIN_TEMPERATURE, 2, regs) && regs.size() >= 2) {
@@ -281,7 +281,7 @@ void WavinAHC9000::update() {
         }
         case 2: {
           if (this->read_registers(CAT_PACKED, ch_page, PACKED_MANUAL_TEMPERATURE, 1, regs) && regs.size() >= 1) {
-            st.setpoint_c = this->raw_to_c(regs[0]);
+            this->accept_setpoint_(ch_num, regs[0]);
             ESP_LOGD(TAG, "CH%u setpoint=%.1fC", ch_num, st.setpoint_c);
           } else {
             ESP_LOGW(TAG, "CH%u: setpoint read failed", ch_num);
@@ -493,6 +493,7 @@ bool WavinAHC9000::receive_frame_(uint8_t function_code, uint8_t expected_payloa
       if (frame.size() == total_len) {
         if (crc16(frame.data(), frame.size()) == 0) return true;
         this->bus_.crc_errors++;
+        this->bus_suspect_ = true;
         ESP_LOGD(TAG, "RX: CRC mismatch (len=%u)", (unsigned) frame.size());
         return false;
       }
@@ -506,6 +507,8 @@ bool WavinAHC9000::receive_frame_(uint8_t function_code, uint8_t expected_payloa
     ESP_LOGD(TAG, "RX: incomplete frame (%u of %u bytes)", (unsigned) frame.size(), (unsigned) total_len);
   }
   this->bus_.timeouts++;
+  // The controller may still answer this request after we stop listening.
+  this->bus_suspect_ = true;
   return false;
 }
 
@@ -527,19 +530,58 @@ bool WavinAHC9000::read_element_page_(uint8_t elem_page, std::vector<uint16_t> &
   return true;
 }
 
+void WavinAHC9000::accept_setpoint_(uint8_t channel, uint16_t raw) {
+  auto &st = this->channels_[channel];
+  const float celsius = this->raw_to_c(raw);
+  if (!plausible_setpoint(celsius)) {
+    this->bus_.bad_setpoints++;
+    ESP_LOGW(TAG, "CH%u: ignoring implausible setpoint 0x%04X (%.1f C), keeping %.1f C", (unsigned) channel,
+             (unsigned) raw, celsius, st.setpoint_c);
+    return;
+  }
+  st.setpoint_c = celsius;
+}
+
 void WavinAHC9000::log_bus_stats_() {
   const auto &b = this->bus_;
   uint32_t avg = b.reply_count ? (uint32_t) (b.reply_us_sum / b.reply_count) : 0;
   ESP_LOGI(TAG,
            "bus: tx=%u retry=%u fail=%u timeout=%u crc=%u resync=%u drop_pre=%u drop_post=%u "
-           "reply_us min=%u avg=%u max=%u",
+           "unconfirmed=%u bad_setpoint=%u reply_us min=%u avg=%u max=%u",
            (unsigned) b.transactions, (unsigned) b.retries, (unsigned) b.failures, (unsigned) b.timeouts,
            (unsigned) b.crc_errors, (unsigned) b.resyncs, (unsigned) b.discarded_pre_tx,
-           (unsigned) b.discarded_post_tx, (unsigned) (b.reply_count ? b.reply_us_min : 0), (unsigned) avg,
+           (unsigned) b.discarded_post_tx, (unsigned) b.unconfirmed, (unsigned) b.bad_setpoints,
+           (unsigned) (b.reply_count ? b.reply_us_min : 0), (unsigned) avg,
            (unsigned) b.reply_us_max);
 }
 
 bool WavinAHC9000::read_registers(uint8_t category, uint8_t page, uint8_t index, uint8_t count, std::vector<uint16_t> &out) {
+  if (!this->read_registers_once_(category, page, index, count, out)) return false;
+  if (!this->bus_suspect_) return true;
+
+  // An attempt failed since the last trusted read, possibly during this one, so
+  // the reply we just took may be a late answer to an earlier request. Read the
+  // same registers again: a late reply is consumed once, so two consecutive
+  // answers that agree are the controller's real value.
+  std::vector<uint16_t> again;
+  for (uint8_t i = 0; i < CONFIRM_READS_MAX; i++) {
+    this->bus_suspect_ = false;
+    if (!this->read_registers_once_(category, page, index, count, again)) return false;
+    // Agreement confirms the value. If the repeat itself needed a retry,
+    // bus_suspect_ is set again and the next read gets confirmed as well.
+    if (again == out) return true;
+    this->bus_.unconfirmed++;
+    ESP_LOGW(TAG, "RX: reply after a bus fault not confirmed (cat=%u idx=%u page=%u: 0x%04X, then 0x%04X) - re-reading",
+             category, index, page, (unsigned) (out.empty() ? 0 : out[0]), (unsigned) (again.empty() ? 0 : again[0]));
+    out.swap(again);
+  }
+  this->bus_suspect_ = true;
+  ESP_LOGW(TAG, "RX: no two consecutive replies agreed (cat=%u idx=%u page=%u) - value dropped", category, index, page);
+  return false;
+}
+
+bool WavinAHC9000::read_registers_once_(uint8_t category, uint8_t page, uint8_t index, uint8_t count,
+                                        std::vector<uint16_t> &out) {
   // Retry logic: attempt up to IO_RETRY_ATTEMPTS. First attempt failures are logged at DEBUG; only the
   // final failed attempt escalates to WARN to reduce log noise from transient bus glitches.
   this->bus_.transactions++;
@@ -937,7 +979,7 @@ void WavinAHC9000::generate_yaml_suggestion() {
           st.floor_enabled = (raw_cfg & PACKED_CONFIGURATION_FLOOR_ENABLE_MASK) != 0;
         }
         if (this->read_registers(CAT_PACKED, page, PACKED_MANUAL_TEMPERATURE, 1, regs) && regs.size() >= 1) {
-          st.setpoint_c = this->raw_to_c(regs[0]);
+          this->accept_setpoint_(ch, regs[0]);
         }
         // Floor min/max (read-only) combined into one read (contiguous indices)
         if (this->read_registers(CAT_PACKED, page, PACKED_FLOOR_MIN_TEMPERATURE, 2, regs) && regs.size() >= 2) {

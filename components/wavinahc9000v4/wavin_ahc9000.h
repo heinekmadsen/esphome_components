@@ -6,6 +6,7 @@
 #include "esphome/components/button/button.h"
 #include "esphome/core/component.h"
 #include "esphome/core/preferences.h"
+#include "wavin_zone_logic.h"
 
 #include <vector>
 #include <map>
@@ -228,7 +229,13 @@ class WavinAHC9000 : public PollingComponent, public uart::UARTDevice {
 
  protected:
   // Low-level protocol helpers (dkjonas framing)
+  // Reads registers. After any failed attempt on the bus the next value read is
+  // only accepted once a repeat read returns the same words (see bus_suspect_).
   bool read_registers(uint8_t category, uint8_t page, uint8_t index, uint8_t count, std::vector<uint16_t> &out);
+  // One read transaction with retries, without the confirmation above.
+  bool read_registers_once_(uint8_t category, uint8_t page, uint8_t index, uint8_t count, std::vector<uint16_t> &out);
+  // Stores a setpoint read from the controller, unless it is implausible.
+  void accept_setpoint_(uint8_t channel, uint16_t raw);
   bool write_register(uint8_t category, uint8_t page, uint8_t index, uint16_t value);
   // Masked write: apply (reg & and_mask) | or_mask semantics
   bool write_masked_register(uint8_t category, uint8_t page, uint8_t index, uint16_t and_mask, uint16_t or_mask);
@@ -340,6 +347,8 @@ class WavinAHC9000 : public PollingComponent, public uart::UARTDevice {
     uint32_t resyncs{0};          // leading bytes dropped to find a header
     uint32_t discarded_pre_tx{0}; // stale bytes dropped before transmitting
     uint32_t discarded_post_tx{0};// bytes dropped by the post-TX flush
+    uint32_t unconfirmed{0};      // reads after a fault that a repeat read contradicted
+    uint32_t bad_setpoints{0};    // setpoint reads rejected as implausible
     uint32_t reply_us_min{0xFFFFFFFF};
     uint32_t reply_us_max{0};
     uint64_t reply_us_sum{0};
@@ -394,6 +403,13 @@ class WavinAHC9000 : public PollingComponent, public uart::UARTDevice {
 
   // I/O reliability: number of attempts for read/write before escalating to WARN
   static constexpr uint8_t IO_RETRY_ATTEMPTS = 2; // first failure logged at DEBUG, final at WARN
+  // A Wavin reply names neither the register nor the request it answers, so
+  // after an attempt fails, its reply may still arrive late and be taken as the
+  // answer to the next request: a different register's value, accepted by every
+  // frame check. While this is set, a read is only trusted once a repeat read of
+  // the same registers agrees with it.
+  bool bus_suspect_{false};
+  static constexpr uint8_t CONFIRM_READS_MAX = 3;  // repeat reads before giving up on agreement
 
   // --- Zone layer internals -------------------------------------------------
   void zones_load_();
@@ -438,8 +454,7 @@ class WavinAHC9000 : public PollingComponent, public uart::UARTDevice {
   bool auto_zones_{true};
   uint32_t auto_zone_scan_interval_ms_{30000};
   uint32_t last_auto_zone_scan_ms_{0};
-  bool auto_zone_seen_valid_{false};
-  uint64_t auto_zone_fingerprint_{0};
+  LayoutChangeGate auto_zone_gate_;
   uint32_t auto_zone_target_guard_until_[WAVIN_MAX_ZONES + 1]{};
   bool sync_all_zones_{false};
 };
