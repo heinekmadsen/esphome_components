@@ -1,4 +1,5 @@
 #include "wavin_ahc9000.h"
+#include "wavin_zone_logic.h"
 #include "esphome/core/log.h"
 #include "esphome/components/sensor/sensor.h"
 #include <vector>
@@ -699,16 +700,16 @@ void WavinAHC9000::write_channel_mode(uint8_t channel, climate::ClimateMode mode
   if (channel < 1 || channel > 16) return;
   uint8_t page = (uint8_t) (channel - 1);
   this->desired_mode_[channel] = mode;
-  // Always use strict baseline to 0x4000/0x4001 for reliable OFF/HEAT
+  // Always start from a strict baseline for reliable OFF/HEAT
   bool ok = false;
   {
-    uint16_t floor_bit = this->channels_[channel].floor_enabled
-                             ? PACKED_CONFIGURATION_FLOOR_ENABLE_MASK
-                             : 0;
-    uint16_t strict_val = (uint16_t) (floor_bit |
-                                      (mode == climate::CLIMATE_MODE_OFF
-                                           ? PACKED_CONFIGURATION_MODE_STANDBY
-                                           : PACKED_CONFIGURATION_MODE_MANUAL));
+    auto &st = this->channels_[channel];
+    std::vector<uint16_t> regs;  // both can also be changed outside Home Assistant
+    if (this->read_registers(CAT_PACKED, page, PACKED_CONFIGURATION, 1, regs)) {
+      st.child_lock = (regs[0] & PACKED_CONFIGURATION_CHILD_LOCK_MASK) != 0;
+      st.floor_enabled = (regs[0] & PACKED_CONFIGURATION_FLOOR_ENABLE_MASK) != 0;
+    }
+    const uint16_t strict_val = mode_configuration(mode == climate::CLIMATE_MODE_OFF, st.floor_enabled, st.child_lock);
     ok = this->write_register(CAT_PACKED, page, PACKED_CONFIGURATION, strict_val);
   }
   if (!ok) {

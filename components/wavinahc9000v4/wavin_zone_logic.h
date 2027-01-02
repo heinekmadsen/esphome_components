@@ -47,6 +47,12 @@ inline bool parse_channel_csv(const std::string &csv, uint16_t &mask_out) {
   return true;
 }
 
+// The configuration register for a channel that is turned on or off. Every bit not
+// passed in is cleared.
+inline uint16_t mode_configuration(bool off, bool floor_control, bool child_lock) {
+  return (uint16_t) ((floor_control ? 0x4000 : 0) | (child_lock ? 0x0800 : 0) | (off ? 0x0001 : 0));
+}
+
 inline std::string mask_to_csv(uint16_t mask) {
   std::string out;
   for (uint8_t ch = 1; ch <= 16; ch++) {
