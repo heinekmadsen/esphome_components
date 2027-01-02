@@ -83,6 +83,7 @@ void WavinAHC9000::setup() {
 
   // Restore runtime-commissioned zones before the first poll.
   this->zones_load_();
+  this->cooling_load_();
   for (uint8_t z = 1; z <= WAVIN_MAX_ZONES; z++) {
     const auto &cfg = this->zones_.zones[z - 1];
     if (cfg.channel_mask == 0) continue;
@@ -153,6 +154,7 @@ void WavinAHC9000::update() {
       bool is_off = (mode_bits == PACKED_CONFIGURATION_MODE_STANDBY) || (mode_bits == PACKED_CONFIGURATION_MODE_STANDBY_ALT);
       st.mode = is_off ? climate::CLIMATE_MODE_OFF : climate::CLIMATE_MODE_HEAT;
       st.child_lock = (raw_cfg & PACKED_CONFIGURATION_CHILD_LOCK_MASK) != 0;
+      st.config_read = true;
       st.has_floor_sensor = (raw_cfg & PACKED_CONFIGURATION_FLOOR_SENSOR_MASK) != 0;
       st.floor_enabled = (raw_cfg & PACKED_CONFIGURATION_FLOOR_ENABLE_MASK) != 0;
       ESP_LOGD(TAG, "CH%u cfg=0x%04X mode=%s child_lock=%s", (unsigned) ch, (unsigned) raw_cfg, is_off ? "OFF" : "HEAT", st.child_lock?"Y":"N");
@@ -269,6 +271,7 @@ void WavinAHC9000::update() {
             bool is_off = (mode_bits == PACKED_CONFIGURATION_MODE_STANDBY) || (mode_bits == PACKED_CONFIGURATION_MODE_STANDBY_ALT);
             st.mode = is_off ? climate::CLIMATE_MODE_OFF : climate::CLIMATE_MODE_HEAT;
             st.child_lock = (raw_cfg & PACKED_CONFIGURATION_CHILD_LOCK_MASK) != 0;
+            st.config_read = true;
             st.has_floor_sensor = (raw_cfg & PACKED_CONFIGURATION_FLOOR_SENSOR_MASK) != 0;
             st.floor_enabled = (raw_cfg & PACKED_CONFIGURATION_FLOOR_ENABLE_MASK) != 0;
             ESP_LOGD(TAG, "CH%u cfg=0x%04X mode=%s child_lock=%s", ch_num, (unsigned) raw_cfg, is_off ? "OFF" : "HEAT", st.child_lock?"Y":"N");
@@ -388,6 +391,8 @@ void WavinAHC9000::update() {
       this->bus_log_due_ = now_ms + BUS_STATS_INTERVAL_MS;
     }
   }
+
+  this->cooling_tick_();
 
   // publish once per cycle
   this->publish_updates();
@@ -685,6 +690,7 @@ void WavinAHC9000::write_channel_setpoint(uint8_t channel, float celsius) {
   uint16_t raw = this->c_to_raw(celsius);
   if (this->write_register(CAT_PACKED, page, PACKED_MANUAL_TEMPERATURE, raw)) {
     this->channels_[channel].setpoint_c = celsius;
+    this->cooling_due_ = true;  // this may close or open the channel
   // Schedule a quick refresh on next cycle and briefly suspend normal polling to avoid collisions
   this->urgent_channels_.push_back(channel);
   this->suspend_polling_until_ = millis() + 100; // 100 ms guard
@@ -698,6 +704,8 @@ void WavinAHC9000::write_group_setpoint(const std::vector<uint8_t> &members, flo
 void WavinAHC9000::write_channel_mode(uint8_t channel, climate::ClimateMode mode) {
   if (channel < 1 || channel > 16) return;
   uint8_t page = (uint8_t) (channel - 1);
+  // The controller only knows on and off; heating or cooling is the hub's.
+  if (mode != climate::CLIMATE_MODE_OFF) mode = climate::CLIMATE_MODE_HEAT;
   this->desired_mode_[channel] = mode;
   // Always use strict baseline to 0x4000/0x4001 for reliable OFF/HEAT
   bool ok = false;
@@ -728,6 +736,7 @@ void WavinAHC9000::write_channel_mode(uint8_t channel, climate::ClimateMode mode
   }
   if (ok) {
     this->channels_[channel].mode = (mode == climate::CLIMATE_MODE_OFF) ? climate::CLIMATE_MODE_OFF : climate::CLIMATE_MODE_HEAT;
+    this->cooling_due_ = true;
     this->urgent_channels_.push_back(channel);
     this->suspend_polling_until_ = millis() + 100; // 100 ms guard
     if (mode == climate::CLIMATE_MODE_OFF && this->standby_keepalive_enabled_()) {
@@ -933,6 +942,7 @@ void WavinAHC9000::generate_yaml_suggestion() {
           bool is_off = (mode_bits == PACKED_CONFIGURATION_MODE_STANDBY) || (mode_bits == PACKED_CONFIGURATION_MODE_STANDBY_ALT);
           st.mode = is_off ? climate::CLIMATE_MODE_OFF : climate::CLIMATE_MODE_HEAT;
           st.child_lock = (raw_cfg & PACKED_CONFIGURATION_CHILD_LOCK_MASK) != 0;
+          st.config_read = true;
           st.has_floor_sensor = (raw_cfg & PACKED_CONFIGURATION_FLOOR_SENSOR_MASK) != 0;
           st.floor_enabled = (raw_cfg & PACKED_CONFIGURATION_FLOOR_ENABLE_MASK) != 0;
         }
@@ -1290,17 +1300,24 @@ float WavinAHC9000::get_channel_floor_max_temp(uint8_t channel) const {
 }
 climate::ClimateMode WavinAHC9000::get_channel_mode(uint8_t channel) const {
   auto it = this->channels_.find(channel);
-  return it == this->channels_.end() ? climate::CLIMATE_MODE_HEAT : it->second.mode;
+  if (it != this->channels_.end() && it->second.mode == climate::CLIMATE_MODE_OFF) return climate::CLIMATE_MODE_OFF;
+  return this->active_mode();
 }
 climate::ClimateAction WavinAHC9000::get_channel_action(uint8_t channel) const {
   auto it = this->channels_.find(channel);
-  return it == this->channels_.end() ? climate::CLIMATE_ACTION_OFF : it->second.action;
+  if (it == this->channels_.end()) return climate::CLIMATE_ACTION_OFF;
+  const auto action = it->second.action;
+  if (!this->polarity_valid_ || action == climate::CLIMATE_ACTION_OFF) return action;
+  const bool reversed = (((this->polarity_ ^ this->cooling_.baseline) & this->cooling_.owned) >> (channel - 1)) & 1;
+  if (!valve_open(action == climate::CLIMATE_ACTION_HEATING, reversed)) return climate::CLIMATE_ACTION_IDLE;
+  return this->is_cooling() ? climate::CLIMATE_ACTION_COOLING : climate::CLIMATE_ACTION_HEATING;
 }
 
 void WavinZoneClimate::dump_config() { LOG_CLIMATE("  ", "Wavin Zone Climate (minimal)", this); }
 climate::ClimateTraits WavinZoneClimate::traits() {
   climate::ClimateTraits t;
   t.set_supported_modes({climate::CLIMATE_MODE_HEAT, climate::CLIMATE_MODE_OFF});
+  if (this->parent_->cooling_configured()) t.add_supported_mode(climate::CLIMATE_MODE_COOL);
   t.add_feature_flags(climate::CLIMATE_SUPPORTS_CURRENT_TEMPERATURE | climate::CLIMATE_SUPPORTS_ACTION);
   // Default visual bounds
   float vmin = 5.0f;
@@ -1333,7 +1350,7 @@ void WavinZoneClimate::control(const climate::ClimateCall &call) {
     } else {
       ESP_LOGW(TAG, "Mode writes disabled by config; skipping write for %s", this->get_name().c_str());
     }
-    this->mode = (m == climate::CLIMATE_MODE_OFF) ? climate::CLIMATE_MODE_OFF : climate::CLIMATE_MODE_HEAT;
+    this->mode = (m == climate::CLIMATE_MODE_OFF) ? climate::CLIMATE_MODE_OFF : this->parent_->active_mode();
   }
 
   // Target temperature
@@ -1421,7 +1438,10 @@ void WavinZoneClimate::update_from_parent() {
     // Action: derive from temperatures with a small deadband, fallback to controller bit
     const float db = 0.3f;  // hysteresis in °C
     auto raw_action = this->parent_->get_channel_action(ch);
-    if (!std::isnan(this->current_temperature) && !std::isnan(this->target_temperature)) {
+    if (this->parent_->is_cooling()) {
+      // A closed or off channel is not reversed, so temperatures alone don't tell.
+      this->action = raw_action;
+    } else if (!std::isnan(this->current_temperature) && !std::isnan(this->target_temperature)) {
       if (this->current_temperature > this->target_temperature + db) {
         this->action = climate::CLIMATE_ACTION_IDLE;
       } else if (this->current_temperature < this->target_temperature - db) {
@@ -1435,7 +1455,7 @@ void WavinZoneClimate::update_from_parent() {
   } else if (!this->members_.empty()) {
     float sum_curr = 0.0f;
     int n_curr = 0;
-    bool any_heat = false;
+    bool any_heat = false;  // any member's valves open, in heating or cooling
     bool all_off = true;
     // Primary member (first in list) is the authoritative setpoint source
     uint8_t primary_ch = this->members_[0];
@@ -1455,16 +1475,20 @@ void WavinZoneClimate::update_from_parent() {
           this->parent_->write_channel_setpoint(ch, primary_setpoint);
         }
       }
-      if (this->parent_->get_channel_action(ch) == climate::CLIMATE_ACTION_HEATING) any_heat = true;
+      const auto member_action = this->parent_->get_channel_action(ch);
+      if (member_action == climate::CLIMATE_ACTION_HEATING || member_action == climate::CLIMATE_ACTION_COOLING)
+        any_heat = true;
       if (this->parent_->get_channel_mode(ch) != climate::CLIMATE_MODE_OFF) all_off = false;
     }
     if (n_curr > 0) this->current_temperature = sum_curr / n_curr;
     // Use primary member's setpoint directly (not an average)
     if (!std::isnan(primary_setpoint)) this->target_temperature = primary_setpoint;
-    this->mode = all_off ? climate::CLIMATE_MODE_OFF : climate::CLIMATE_MODE_HEAT;
+    this->mode = all_off ? climate::CLIMATE_MODE_OFF : this->parent_->active_mode();
     // Group action: prefer temperature comparison with deadband, fallback to any member heating
     const float db = 0.3f;
-    if (!std::isnan(this->current_temperature) && !std::isnan(this->target_temperature)) {
+    if (this->parent_->is_cooling()) {
+      this->action = any_heat ? climate::CLIMATE_ACTION_COOLING : climate::CLIMATE_ACTION_IDLE;
+    } else if (!std::isnan(this->current_temperature) && !std::isnan(this->target_temperature)) {
       if (this->current_temperature > this->target_temperature + db) {
         this->action = climate::CLIMATE_ACTION_IDLE;
       } else if (this->current_temperature < this->target_temperature - db) {

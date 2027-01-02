@@ -108,6 +108,12 @@ switch:
 
 ON locks the physical thermostat buttons. OFF unlocks them.
 
+## Cooling
+
+`type: cooling` adds one switch for the whole controller. Read
+**[Cooling](README.md#cooling-experimental)** first. Include every channel of a
+joined room in `members`, or the others keep heating.
+
 ## Setpoint numbers
 
 ```yaml

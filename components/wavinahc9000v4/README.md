@@ -129,6 +129,46 @@ the wall thermostat when the sensor disappears or times out.
 The dual-controller example exposes the same services as `wavin_a_*` and
 `wavin_b_*`.
 
+## Cooling (experimental)
+
+Heating is the default, and if you never cool you can skip this section. If your
+heat source can cool, add one master switch for the whole controller. It starts
+off. When it is on, zones open when they are **warmer** than their setpoint:
+
+```yaml
+switch:
+  - platform: wavinahc9000v4
+    wavinahc9000v4_id: wavin
+    name: "Cooling"
+    type: cooling
+    # min_setpoint: 10     # a zone at or below this stays closed
+```
+
+It applies to every zone, because they share the same water. With two
+controllers, add one switch for each.
+
+It works by reversing the actuator polarity. The COOL MODE bit in the register map
+is not used, because it did not reverse the valves. The original polarity is saved
+first and put back when you turn cooling off, also after a reboot.
+
+- **Nothing here protects against condensation.** Limit the water temperature at
+  the heat source, and make sure it can run when few valves are open.
+- Zones that are off, at or below `min_setpoint`, or without their thermostat are
+  not reversed: they would otherwise be open all the time.
+- The controller's pump and boiler relays follow rooms that are colder than their
+  setpoint. Check what they are wired to.
+- Overload, frost protection, floor limits, window contacts and the periodic valve
+  exercise have not been tested on a reversed channel.
+- **Turn cooling off and wait for `Original polarity restored` in the log before
+  you remove the switch from your YAML, change `modbus_address` or erase the
+  flash.** If the saved state is lost while channels are reversed, heating and
+  cooling stay swapped.
+
+Tested on a simulated controller. The same switch in `wavinahc9000v3` was tested
+on a real AHC 9000 with normally closed actuators: they follow the switch in both
+directions. The water was warm, so cooling with cold water is the part that is
+still to be confirmed.
+
 ## Sync all zones
 
 The sync switch copies the first available zone's setpoint to all other zones.
