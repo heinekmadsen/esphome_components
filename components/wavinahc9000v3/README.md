@@ -324,7 +324,7 @@ master is still driving.
 | Retries climbing, only `timeout` | Raise `receive_timeout_ms` if `reply_us max` is near it |
 | A channel never shows up | It has no paired thermostat, or discovery has not reached it yet |
 | Floor sensor unavailable | No plausible reading yet; it needs above 1 °C and below 90 °C |
-| Child lock flips back | The write failed; look for the masked write result at DEBUG |
+| Child lock flips back | The write failed; look for `Child lock:` in the log |
 
 Useful while bringing a system up: `logger:` at DEBUG, and a higher
 `poll_channels_per_cycle` to speed up discovery - put it back afterwards.

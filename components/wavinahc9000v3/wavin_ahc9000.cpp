@@ -629,52 +629,6 @@ bool WavinAHC9000::write_register(uint8_t category, uint8_t page, uint8_t index,
   return false;
 }
 
-bool WavinAHC9000::write_masked_register(uint8_t category, uint8_t page, uint8_t index, uint16_t and_mask, uint16_t or_mask) {
-  // Similar retry strategy as write_register(); reduces spurious WARN logs.
-  this->bus_.transactions++;
-  for (uint8_t attempt = 0; attempt < IO_RETRY_ATTEMPTS; attempt++) {
-    if (attempt > 0) this->bus_.retries++;
-    this->inter_frame_delay_();
-
-    uint8_t msg[12];
-    msg[0] = DEVICE_ADDR;
-    msg[1] = FC_WRITE_MASKED;
-    msg[2] = category;
-    msg[3] = index;
-    msg[4] = page;
-    msg[5] = 1;  // count
-    msg[6] = (uint8_t) (and_mask >> 8);
-    msg[7] = (uint8_t) (and_mask & 0xFF);
-    msg[8] = (uint8_t) (or_mask >> 8);
-    msg[9] = (uint8_t) (or_mask & 0xFF);
-    uint16_t crc = crc16(msg, 10);
-    msg[10] = (uint8_t) (crc & 0xFF);
-    msg[11] = (uint8_t) (crc >> 8);
-
-    this->prepare_for_tx_();
-    ESP_LOGD(TAG, "TX-WM: cat=%u idx=%u page=%u and=0x%04X or=0x%04X attempt=%u", category, index, page, (unsigned) and_mask, (unsigned) or_mask, (unsigned) attempt + 1);
-    this->tx_len_ = 12;
-    this->write_array(msg, 12);
-    this->flush();
-    this->finish_tx_();
-
-    std::vector<uint8_t> frame;
-    if (this->receive_frame_(FC_WRITE_MASKED, 2, frame)) {
-      ESP_LOGD(TAG, "ACK-WM: OK");
-      return true;
-    }
-    if (attempt + 1 == IO_RETRY_ATTEMPTS) {
-      ESP_LOGW(TAG, "ACK-WM: no valid ack after %u attempts (cat=%u idx=%u page=%u)",
-               (unsigned) IO_RETRY_ATTEMPTS, category, index, page);
-    } else {
-      ESP_LOGD(TAG, "ACK-WM: no valid ack attempt %u (cat=%u idx=%u page=%u) -> retry",
-               (unsigned) attempt + 1, category, index, page);
-    }
-  }
-  this->bus_.failures++;
-  return false;
-}
-
 // High-level write helpers
 void WavinAHC9000::write_channel_setpoint(uint8_t channel, float celsius) {
   if (channel < 1 || channel > 16) return;
