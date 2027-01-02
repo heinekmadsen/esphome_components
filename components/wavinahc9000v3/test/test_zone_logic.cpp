@@ -24,6 +24,19 @@ static int g_checks = 0;
     }                                                                    \
   } while (0)
 
+static void test_time_left() {
+  std::printf("time_left\n");
+  const uint32_t day = 86400000u;
+  CHECK(time_left(5100, 5000, 100) == 100, "right after a write");
+  CHECK(time_left(5100, 5099, 100) == 1, "just before the end");
+  CHECK(time_left(5100, 5100, 100) == 0, "over");
+  CHECK(time_left(0, 5000, 100) == 0, "nothing was written yet");
+  CHECK(time_left(30 * day, 0, 100) == 0, "a write from day 30 is over when the clock starts again");
+  CHECK(time_left(30 * day, 29 * day, 100) == 0, "and stays over until day 30");
+  CHECK(time_left(50, 0xFFFFFFCEu, 100) == 100, "a write just before the clock starts again");
+  CHECK(time_left(50, 20, 100) == 30, "ends after it");
+}
+
 static void test_parse_channel_csv() {
   std::printf("parse_channel_csv\n");
   uint16_t m = 0;
@@ -121,6 +134,7 @@ static void test_should_write_setpoint() {
 
 int main() {
   std::printf("=== Wavin zone logic tests ===\n");
+  test_time_left();
   test_parse_channel_csv();
   test_mask_to_csv();
   test_offset_setpoint();

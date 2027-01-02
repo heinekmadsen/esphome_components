@@ -12,6 +12,13 @@
 namespace esphome {
 namespace wavinahc9000v4 {
 
+// How much is left of a pause of `length` ms that ends at `until`. More than that
+// means it is over, also when millis() has started again from 0.
+inline uint32_t time_left(uint32_t until, uint32_t now, uint32_t length) {
+  const uint32_t left = until - now;
+  return left <= length ? left : 0;
+}
+
 // Parses "3,4" / "3 4" / "3;4" into a channel bitmask (bit0 = channel 1).
 // Returns false on a non-numeric token, a channel outside 1..16, or an empty
 // result. The input comes straight from user text, so it is treated as
