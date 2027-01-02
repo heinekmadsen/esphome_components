@@ -54,6 +54,15 @@ static void test_parse_channel_csv() {
   CHECK(keep == 0xBEEF, "output untouched on failure");
 }
 
+static void test_mode_configuration() {
+  std::printf("mode_configuration\n");
+  CHECK(mode_configuration(true, true, true) == 0x4801, "a locked channel stays locked when it is turned off");
+  CHECK(mode_configuration(false, true, true) == 0x4800, "and when it is turned on again");
+  CHECK(mode_configuration(true, true, false) == 0x4001, "an unlocked one stays unlocked");
+  CHECK(mode_configuration(false, true, false) == 0x4000, "also when it is turned on");
+  CHECK(mode_configuration(false, false, true) == 0x0800, "floor control stays off");
+}
+
 static void test_mask_to_csv() {
   std::printf("mask_to_csv\n");
   CHECK(mask_to_csv(0x0000) == "", "empty mask");
@@ -122,6 +131,7 @@ static void test_should_write_setpoint() {
 int main() {
   std::printf("=== Wavin zone logic tests ===\n");
   test_parse_channel_csv();
+  test_mode_configuration();
   test_mask_to_csv();
   test_offset_setpoint();
   test_should_write_setpoint();

@@ -207,8 +207,6 @@ class WavinAHC9000 : public PollingComponent, public uart::UARTDevice {
   // Low-level protocol helpers (dkjonas framing)
   bool read_registers(uint8_t category, uint8_t page, uint8_t index, uint8_t count, std::vector<uint16_t> &out);
   bool write_register(uint8_t category, uint8_t page, uint8_t index, uint16_t value);
-  // Masked write: apply (reg & and_mask) | or_mask semantics
-  bool write_masked_register(uint8_t category, uint8_t page, uint8_t index, uint16_t and_mask, uint16_t or_mask);
 
   void publish_updates();
   void prepare_for_tx_();
@@ -330,7 +328,6 @@ class WavinAHC9000 : public PollingComponent, public uart::UARTDevice {
   static constexpr uint8_t DEVICE_ADDR = 0x01;
   static constexpr uint8_t FC_READ = 0x43;
   static constexpr uint8_t FC_WRITE = 0x44;
-  static constexpr uint8_t FC_WRITE_MASKED = 0x45;
 
   // Categories & indices (from dkjonas repo)
   static constexpr uint8_t CAT_CHANNELS = 0x03;
