@@ -8,9 +8,11 @@ from .. import MAX_ZONES, WavinAHC9000, ns
 CONF_PARENT_ID = "wavinahc9000v3_id"
 CONF_TYPE = "type"
 CONF_ZONE = "zone"
+CONF_MIN_SETPOINT = "min_setpoint"
 
 WavinChildLockSwitch = ns.class_("WavinChildLockSwitch", switch.Switch)
 WavinZoneEnableSwitch = ns.class_("WavinZoneEnableSwitch", switch.Switch)
+WavinCoolingSwitch = ns.class_("WavinCoolingSwitch", switch.Switch)
 
 CHILD_LOCK_SCHEMA = switch.switch_schema(WavinChildLockSwitch).extend(
     {
@@ -30,8 +32,20 @@ ZONE_SCHEMA = switch.switch_schema(WavinZoneEnableSwitch).extend(
 )
 
 
+# For the whole controller, as all channels share the same water.
+COOLING_SCHEMA = switch.switch_schema(WavinCoolingSwitch).extend(
+    {
+        cv.GenerateID(CONF_PARENT_ID): cv.use_id(WavinAHC9000),
+        cv.Required(CONF_TYPE): cv.one_of("cooling", lower=True),
+        cv.Optional(CONF_MIN_SETPOINT, default=10.0): cv.float_range(min=5.0, max=30.0),
+    }
+)
+
+
 def CONFIG_SCHEMA(config):
-    """`zone:` selects the zone switch; `channel:` the child lock."""
+    """`type: cooling` selects the cooling switch, `zone:` the zone switch; `channel:` the child lock."""
+    if isinstance(config, dict) and str(config.get(CONF_TYPE, "")).lower() == "cooling":
+        return COOLING_SCHEMA(config)
     if isinstance(config, dict) and CONF_ZONE in config:
         if CONF_CHANNEL in config:
             raise cv.Invalid("'channel' cannot be combined with 'zone'")
@@ -43,6 +57,11 @@ async def to_code(config):
     hub = await cg.get_variable(config[CONF_PARENT_ID])
     var = await switch.new_switch(config)
     cg.add(var.set_parent(hub))
+
+    if config.get(CONF_TYPE) == "cooling":
+        cg.add(hub.set_cooling_switch(var))
+        cg.add(hub.set_cooling_min_setpoint(config[CONF_MIN_SETPOINT]))
+        return
 
     if CONF_ZONE in config:
         cg.add(var.set_zone(config[CONF_ZONE]))

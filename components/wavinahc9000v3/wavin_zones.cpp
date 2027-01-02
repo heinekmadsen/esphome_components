@@ -314,7 +314,8 @@ climate::ClimateAction WavinAHC9000::zone_get_action(uint8_t zone) const {
   const auto &z = this->zones_.zones[zone - 1];
   for (uint8_t ch = 1; ch <= 16; ch++) {
     if (!(z.channel_mask & (uint16_t) (1u << (ch - 1)))) continue;
-    if (this->get_channel_action(ch) == climate::CLIMATE_ACTION_HEATING) return climate::CLIMATE_ACTION_HEATING;
+    const auto action = this->get_channel_action(ch);
+    if (action == climate::CLIMATE_ACTION_HEATING || action == climate::CLIMATE_ACTION_COOLING) return action;
   }
   return climate::CLIMATE_ACTION_IDLE;
 }
@@ -573,6 +574,7 @@ float WavinZoneThermostat::get_setup_priority() const { return setup_priority::A
 climate::ClimateTraits WavinZoneThermostat::traits() {
   climate::ClimateTraits t;
   t.set_supported_modes({climate::CLIMATE_MODE_HEAT, climate::CLIMATE_MODE_OFF});
+  if (this->parent_->cooling_configured()) t.add_supported_mode(climate::CLIMATE_MODE_COOL);
   t.add_feature_flags(climate::CLIMATE_SUPPORTS_CURRENT_TEMPERATURE | climate::CLIMATE_SUPPORTS_ACTION);
   t.set_visual_min_temperature(this->visual_min_);
   t.set_visual_max_temperature(this->visual_max_);
@@ -597,7 +599,7 @@ void WavinZoneThermostat::control(const climate::ClimateCall &call) {
 void WavinZoneThermostat::update_from_parent() {
   if (this->parent_ == nullptr) return;
   bool enabled = this->parent_->zone_is_enabled(this->zone_);
-  this->mode = enabled ? climate::CLIMATE_MODE_HEAT : climate::CLIMATE_MODE_OFF;
+  this->mode = enabled ? this->parent_->active_mode() : climate::CLIMATE_MODE_OFF;
   this->target_temperature = this->parent_->zone_get_target(this->zone_);
   this->current_temperature = this->parent_->zone_get_temperature(this->zone_);
   this->action = enabled ? this->parent_->zone_get_action(this->zone_) : climate::CLIMATE_ACTION_OFF;
