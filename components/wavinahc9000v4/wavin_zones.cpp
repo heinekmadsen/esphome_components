@@ -276,6 +276,9 @@ bool WavinAHC9000::zone_set_target(uint8_t zone, float celsius) {
     for (uint8_t ch = 1; ch <= 16; ch++) {
       if (cfg.channel_mask & (uint16_t) (1u << (ch - 1))) {
         this->write_channel_setpoint(ch, celsius);
+        // If the write to the lowest channel failed, its old setpoint is shown again.
+        const bool lowest = (cfg.channel_mask & ((1u << (ch - 1)) - 1)) == 0;
+        this->auto_zone_seen_setpoint_[ch] = lowest ? celsius : this->get_channel_setpoint(ch);
       }
     }
   } else {
@@ -414,17 +417,14 @@ void WavinAHC9000::auto_zone_sync_target_(uint8_t zone) {
   if (!zone_index_ok(zone)) return;
   if (millis() < this->auto_zone_target_guard_until_[zone]) return;
   const auto &cfg = this->zones_.zones[zone - 1];
-  for (uint8_t ch = 1; ch <= 16; ch++) {
-    if (!(cfg.channel_mask & (uint16_t) (1u << (ch - 1)))) continue;
-    const float local = this->get_channel_setpoint(ch);
-    if (std::isnan(local)) continue;
-    if (std::fabs(local - cfg.target_c) >= 0.25f) {
-      ESP_LOGI(TAG, "Zone %u: local thermostat setpoint %.1f C (was %.1f C in HA)",
-               (unsigned) zone, local, cfg.target_c);
-      this->zones_.zones[zone - 1].target_c = local;
-      this->zones_save_();
-    }
-    return;
+  float setpoints[17];
+  for (uint8_t ch = 1; ch <= 16; ch++) setpoints[ch] = this->get_channel_setpoint(ch);
+  const float local = follow_setpoint(cfg.channel_mask, setpoints, this->auto_zone_seen_setpoint_, cfg.target_c);
+  if (std::fabs(local - cfg.target_c) >= 0.25f) {
+    ESP_LOGI(TAG, "Zone %u: local thermostat setpoint %.1f C (was %.1f C in HA)",
+             (unsigned) zone, local, cfg.target_c);
+    this->zones_.zones[zone - 1].target_c = local;
+    this->zones_save_();
   }
 }
 
@@ -519,6 +519,8 @@ void WavinAHC9000::zone_release_(uint8_t zone) {
     if (!this->ch_applied_valid_[ch]) continue;  // never biased, nothing to undo
     ESP_LOGI(TAG, "Zone %u ch%u: restoring plain setpoint %.1f C (thermostat back in control)", zone, ch,
              z.target_c);
+    // If the write fails, the biased setpoint is not a change made on the thermostat.
+    this->auto_zone_seen_setpoint_[ch] = this->ch_applied_setpoint_[ch];
     this->write_channel_setpoint(ch, z.target_c);
     this->ch_applied_valid_[ch] = false;
     this->ch_applied_setpoint_[ch] = NAN;

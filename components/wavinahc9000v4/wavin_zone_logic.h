@@ -6,6 +6,7 @@
 // natively on a host compiler (see test/test_zone_logic.cpp) instead of only
 // being exercised on-device.
 
+#include <cmath>
 #include <cstdint>
 #include <string>
 
@@ -66,6 +67,33 @@ inline float offset_setpoint(float air_temp, float target, float external, float
   if (desired < lo) desired = lo;
   if (desired > hi) desired = hi;
   return desired;
+}
+
+// Which setpoint a zone follows. The thermostat of a joined room can write to
+// any one of its channels while the others keep an old setpoint, so the channel
+// that changed is the one to follow. Once all are read, the saved target stays if
+// one of them still has it, or else the lowest channel decides. Arrays are
+// indexed by channel, 1..16; a `seen` of 0 is not read yet.
+inline float follow_setpoint(uint16_t mask, const float *setpoints, float *seen, float target) {
+  bool first = false, kept = false, waiting = false;
+  float lowest = NAN, changed = NAN;
+  for (uint8_t ch = 1; ch <= 16; ch++) {
+    if (!(mask & (uint16_t) (1u << (ch - 1)))) continue;
+    if (std::isnan(setpoints[ch])) {
+      waiting = true;
+      continue;
+    }
+    if (std::isnan(lowest)) lowest = setpoints[ch];
+    if (std::fabs(setpoints[ch] - target) < 0.25f) kept = true;
+    if (seen[ch] == 0.0f) {
+      first = true;
+    } else if (std::fabs(setpoints[ch] - seen[ch]) >= 0.25f) {
+      changed = setpoints[ch];
+    }
+    seen[ch] = setpoints[ch];
+  }
+  if (!std::isnan(changed)) return changed;
+  return first && !waiting && !kept ? lowest : target;
 }
 
 // True when a setpoint write is actually worth sending. MANUAL TEMPERATURE is
